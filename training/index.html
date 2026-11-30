@@ -352,8 +352,16 @@ window.closeModal = (id) => document.getElementById(id).classList.add('hidden');
 async function renderPrograms() {
   const el = document.getElementById('programs-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
-  const snap = await getDocs(query(collection(db,'programs'), orderBy('createdAt','desc')));
-  const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  // 同步拉客戶清單，以便顯示名字
+  const [pgSnap, clSnap] = await Promise.all([
+    getDocs(query(collection(db,'programs'), orderBy('createdAt','desc'))),
+    getDocs(query(collection(db,'clients'), where('role','==','client')))
+  ]);
+  const list = pgSnap.docs.map(d=>({id:d.id,...d.data()}));
+  // uid → name map
+  const clientMap = {};
+  clSnap.docs.forEach(d => { clientMap[d.id] = d.data().name || d.data().email || d.id; });
+
   el.innerHTML = `
     <div class="toolbar">
       <button class="btn-primary" onclick="goNewProgram()">＋ 新增課表</button>
@@ -361,8 +369,15 @@ async function renderPrograms() {
     </div>
     <div id="program-list">` +
     (list.length ? list.map(p=>{
-      // 生成課表縮圖：列出每週每日的 block 數
       const weeks = p.weeks||[];
+      const clientIds = p.clientIds||[];
+      // 客戶名字列表
+      const clientNames = clientIds.map(uid => clientMap[uid] || uid);
+      const clientStr = clientNames.length
+        ? clientNames.slice(0,3).map(n=>`<span class="client-chip">${esc(n)}</span>`).join('')
+          + (clientNames.length>3 ? `<span class="client-chip muted">+${clientNames.length-3}</span>` : '')
+        : '<span class="muted" style="font-size:11px">尚未指派</span>';
+      // 課表縮圖
       const preview = weeks.map((w,wi)=>{
         const days = w.days||[];
         const dayBadges = days.map((d,di)=>{
@@ -374,12 +389,14 @@ async function renderPrograms() {
       return `
       <div class="program-card">
         <div class="program-card-header" onclick="openProgram('${p.id}')">
-          <div>
+          <div style="min-width:0;flex:1">
             <div class="program-title">${esc(p.title||'(未命名)')}</div>
-            <div class="program-meta muted">${weeks.length}週 · ${(p.clientIds||[]).length}位客戶</div>
+            <div class="program-meta muted">${weeks.length}週</div>
+            <div class="program-clients">${clientStr}</div>
           </div>
           <div class="program-row-right">
             ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+            <button class="btn-sm btn-copy" onclick="event.stopPropagation();duplicateProgram('${p.id}','${esc(p.title||'此課表')}')">複製</button>
             <button class="btn-sm btn-danger" onclick="event.stopPropagation();deleteProgram('${p.id}','${esc(p.title||'此課表')}')">刪除</button>
             <button class="btn-sm btn-fb" onclick="event.stopPropagation();viewProgramFeedback('${p.id}','${esc(p.title||'此課表')}')">回饋 <span class="prog-fb-badge hidden" data-pid="${p.id}">0</span></button>
           </div>
@@ -407,31 +424,102 @@ window.deleteProgram = async (id, title) => {
   }
 };
 
+window.duplicateProgram = async (id, title) => {
+  try {
+    const snap = await getDoc(doc(db,'programs',id));
+    if (!snap.exists()) { alert('找不到原始課表'); return; }
+    const data = snap.data();
+    // 深複製 weeks（移除可能的 undefined）
+    const newData = {
+      title: `${data.title||'課表'} (複製)`,
+      status: 'draft',
+      weeks: JSON.parse(JSON.stringify(data.weeks||[])),
+      clientIds: [],   // 複製的課表不繼承指派客戶
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    const newRef = await addDoc(collection(db,'programs'), newData);
+    // 直接開啟新課表編輯
+    showPage('editor');
+    loadProgramForEdit(newRef.id);
+    // 更新 nav active
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  } catch(e) {
+    alert('複製失敗：' + e.message);
+  }
+};
+
 // ══════════════════════════════════════════════════════════════════
 // 教練端：回饋總覽頁
 // ══════════════════════════════════════════════════════════════════
+let _allFeedback = []; // 快取給篩選用
 async function renderFeedbackPage() {
   showPage('feedback');
   const el = document.getElementById('feedback-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
   try {
     const snap = await getDocs(query(collection(db,'feedback'), orderBy('createdAt','desc')));
-    const items = snap.docs.map(d=>({id:d.id,...d.data()}));
-    if (!items.length) {
+    _allFeedback = snap.docs.map(d=>({id:d.id,...d.data()}));
+    if (!_allFeedback.length) {
       el.innerHTML = `<p class="muted" style="text-align:center;margin-top:2rem">尚無任何回饋</p>`;
       return;
     }
+    // 建立篩選選項
+    const clients = [...new Set(_allFeedback.map(f=>f.clientName).filter(Boolean))].sort();
+    const programs = [...new Map(_allFeedback.map(f=>[f.programId, f.programTitle])).entries()]
+      .filter(([id])=>id).map(([id,t])=>({id,t}));
+
     el.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
-        <h3 class="section-title" style="margin:0">所有回饋</h3>
+      <div class="fb-toolbar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1">
+          <select class="fb-filter" id="fb-filter-client" onchange="applyFeedbackFilter()">
+            <option value="">所有客戶</option>
+            ${clients.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+          </select>
+          <select class="fb-filter" id="fb-filter-prog" onchange="applyFeedbackFilter()">
+            <option value="">所有課表</option>
+            ${programs.map(p=>`<option value="${p.id}">${esc(p.t||p.id)}</option>`).join('')}
+          </select>
+          <select class="fb-filter" id="fb-filter-read" onchange="applyFeedbackFilter()">
+            <option value="">全部狀態</option>
+            <option value="unread">未讀</option>
+            <option value="read">已讀</option>
+          </select>
+        </div>
         <button class="btn-secondary btn-sm" onclick="markAllFeedbackRead()">全部標為已讀</button>
       </div>
+      <div id="fb-count" class="muted" style="font-size:12px;margin-bottom:8px"></div>
       <div id="feedback-list">
-        ${items.map(f => renderFeedbackItem(f)).join('')}
+        ${_allFeedback.map(f => renderFeedbackItem(f)).join('')}
       </div>`;
+    updateFbCount(_allFeedback.length);
   } catch(e) {
     el.innerHTML = `<p class="err">載入失敗：${e.message}</p>`;
   }
+}
+
+window.applyFeedbackFilter = () => {
+  const client = document.getElementById('fb-filter-client')?.value || '';
+  const prog   = document.getElementById('fb-filter-prog')?.value || '';
+  const read   = document.getElementById('fb-filter-read')?.value || '';
+  const filtered = _allFeedback.filter(f => {
+    if (client && f.clientName !== client) return false;
+    if (prog   && f.programId  !== prog)  return false;
+    if (read === 'unread' && f.read)       return false;
+    if (read === 'read'   && !f.read)      return false;
+    return true;
+  });
+  document.getElementById('feedback-list').innerHTML =
+    filtered.length ? filtered.map(f=>renderFeedbackItem(f)).join('') : '<p class="muted">沒有符合的回饋</p>';
+  updateFbCount(filtered.length, _allFeedback.length);
+};
+
+function updateFbCount(shown, total) {
+  const el = document.getElementById('fb-count');
+  if (!el) return;
+  el.textContent = total !== undefined && shown !== total
+    ? `篩選後顯示 ${shown} / 共 ${total} 筆`
+    : `共 ${shown} 筆`;
 }
 
 function renderFeedbackItem(f) {
@@ -1617,6 +1705,19 @@ button:hover{opacity:.85}
 .prog-fb-badge{display:inline-flex;align-items:center;justify-content:center;
   min-width:16px;height:16px;padding:0 4px;background:#e53;color:#fff;
   border-radius:8px;font-size:10px;font-weight:700;margin-left:4px;vertical-align:middle}
+
+/* ── Program card client chips ───────────────────────────────── */
+.program-clients{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.client-chip{background:var(--bg3);color:var(--fg2);border-radius:4px;padding:1px 7px;font-size:11px}
+.btn-copy{background:transparent;border:1px solid var(--fg3);color:var(--fg2);padding:3px 8px;
+  border-radius:5px;font-size:12px;cursor:pointer}
+.btn-copy:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ── Feedback toolbar & filters ──────────────────────────────── */
+.fb-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.fb-filter{background:var(--bg2);border:1px solid var(--border);color:var(--fg);
+  border-radius:6px;padding:5px 8px;font-size:13px;cursor:pointer}
+.fb-filter:focus{outline:none;border-color:var(--accent)}
 
 /* ── Feedback page ───────────────────────────────────────────── */
 .btn-fb{background:transparent;border:1px solid var(--fg3);color:var(--fg2);padding:3px 8px;
