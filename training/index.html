@@ -190,7 +190,7 @@ window.openProgram = (id) => { showPage('editor'); loadProgramForEdit(id); };
 // 動作資料庫
 // ══════════════════════════════════════════════════════════════════
 async function loadExercises() {
-  const snap = await getDocs(query(collection(db,'exercises'), orderBy('category'), orderBy('name')));
+  const snap = await getDocs(query(collection(db,'exercises'), orderBy('name')));
   exercises = snap.docs.map(d => ({id:d.id, ...d.data()}));
 }
 
