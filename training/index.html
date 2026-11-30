@@ -237,6 +237,7 @@ async function loadExercises() {
 }
 
 function renderLibrary() {
+  const noNotesCount = exercises.filter(e => !e.notes?.trim()).length;
   const el = document.getElementById('library-content');
   el.innerHTML = `
     <div class="toolbar">
@@ -245,6 +246,10 @@ function renderLibrary() {
         <option value="">全部類別</option>
         ${[...new Set(exercises.map(e=>e.category))].sort().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
       </select>
+      <label class="lib-filter-label">
+        <input type="checkbox" id="lib-no-notes" onchange="filterLibrary()">
+        缺備註 <span class="no-notes-count">${noNotesCount}</span>
+      </label>
       <button class="btn-primary" onclick="openExerciseModal()">＋ 新增動作</button>
     </div>
     <div id="lib-list" class="exercise-grid"></div>`;
@@ -252,24 +257,33 @@ function renderLibrary() {
 }
 
 window.filterLibrary = () => {
-  const q   = (document.getElementById('lib-search')?.value||'').toLowerCase();
-  const cat = document.getElementById('lib-cat')?.value||'';
+  const q        = (document.getElementById('lib-search')?.value||'').toLowerCase();
+  const cat      = document.getElementById('lib-cat')?.value||'';
+  const noNotes  = document.getElementById('lib-no-notes')?.checked||false;
   const filtered = exercises.filter(e =>
-    (!q || e.name.toLowerCase().includes(q)) &&
-    (!cat || e.category === cat)
+    (!q       || e.name.toLowerCase().includes(q)) &&
+    (!cat     || e.category === cat) &&
+    (!noNotes || !e.notes?.trim())
   );
   const el = document.getElementById('lib-list');
   el.innerHTML = filtered.length
-    ? filtered.map(e => `
-        <div class="ex-card">
-          <div class="ex-name">${esc(e.name)}</div>
+    ? filtered.map(e => {
+        const hasNotes = !!e.notes?.trim();
+        return `
+        <div class="ex-card${hasNotes?'':' ex-no-notes'}">
+          <div class="ex-name-row">
+            <span class="ex-name">${esc(e.name)}</span>
+            ${hasNotes?'':'<span class="no-notes-badge" title="尚無備註說明">待補</span>'}
+          </div>
           <div class="ex-cat"><span class="cat-chip cat-${catClass(e.category)}">${esc(e.category)}</span></div>
           ${e.youtubeUrl ? `<a class="ex-yt" href="${esc(e.youtubeUrl)}" target="_blank">▶ YouTube</a>` : ''}
+          ${hasNotes ? `<div class="ex-notes-preview">${esc(e.notes.slice(0,60))}${e.notes.length>60?'…':''}</div>` : ''}
           <div class="ex-actions">
             <button class="btn-sm" onclick='openExerciseModal(${JSON.stringify(e)})'>編輯</button>
             <button class="btn-sm btn-danger" onclick="deleteExercise('${e.id}','${esc(e.name)}')">刪除</button>
           </div>
-        </div>`).join('')
+        </div>`;
+      }).join('')
     : '<p class="muted">沒有符合的動作</p>';
 };
 
@@ -822,10 +836,14 @@ function renderExPicker(q) {
   const el = document.getElementById('picker-list');
   el.innerHTML = filtered.map(e => `
     <div class="picker-item" onclick="pickExercise('${e.id}')">
-      <div class="picker-name">${esc(e.name)}</div>
+      <div class="picker-name">
+        ${esc(e.name)}
+        ${!e.notes?.trim()?'<span class="no-notes-badge picker-badge">待補</span>':''}
+      </div>
       <div class="picker-meta">
         <span class="cat-chip cat-${catClass(e.category)}">${esc(e.category)}</span>
         ${e.youtubeUrl?'<span class="has-yt">▶</span>':''}
+        ${e.notes?.trim()?'<span class="has-notes-dot" title="有備註說明">📝</span>':''}
       </div>
     </div>`).join('') || '<p class="muted">沒有符合結果</p>';
 }
@@ -846,7 +864,7 @@ window.pickExercise = (exId) => {
     sets: ex.defaultSets||3,
     reps: ex.defaultReps||'',
     rpe:  ex.defaultRPE||'',
-    notes: '',
+    notes: ex.notes||'',   // 自動帶入動作庫備註
     youtubeUrl: ex.youtubeUrl||'',
   });
   closeExPicker();
@@ -1577,7 +1595,18 @@ button:hover{opacity:.85}
 .exercise-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .ex-card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
   padding:12px;display:flex;flex-direction:column;gap:6px}
-.ex-name{font-weight:600;font-size:14px}
+.ex-card.ex-no-notes{border-color:color-mix(in srgb,#f59e0b 40%,var(--border))}
+.ex-name-row{display:flex;align-items:flex-start;gap:6px}
+.ex-name{font-weight:600;font-size:14px;flex:1}
+.ex-notes-preview{font-size:11px;color:var(--fg3);line-height:1.4}
+.no-notes-badge{background:#f59e0b;color:#000;font-size:10px;font-weight:700;
+  padding:1px 6px;border-radius:4px;white-space:nowrap;flex-shrink:0}
+.picker-badge{font-size:9px;padding:1px 5px;vertical-align:middle;margin-left:4px}
+.has-notes-dot{font-size:12px;line-height:1}
+.no-notes-count{background:#f59e0b;color:#000;font-size:11px;font-weight:700;
+  padding:1px 6px;border-radius:10px;margin-left:2px}
+.lib-filter-label{display:flex;align-items:center;gap:4px;font-size:13px;
+  color:var(--fg2);cursor:pointer;white-space:nowrap}
 .ex-yt{font-size:12px;color:var(--accent)}
 .ex-actions{display:flex;gap:6px;margin-top:4px}
 .cat-chip{font-size:11px;padding:2px 8px;border-radius:20px;font-weight:600}
