@@ -383,6 +383,7 @@ function renderEditor() {
     <div class="editor-header">
       <input id="prog-title" class="title-input" placeholder="課表名稱…" value="${esc(p.title||'')}">
       <div class="editor-actions">
+        <button class="btn-overview" onclick="openOverview()" title="課表總覽">📋 總覽</button>
         <button class="btn-secondary" onclick="saveProgram('draft')">儲存草稿</button>
         <button class="btn-primary" onclick="saveProgram('published')">發布給客戶</button>
       </div>
@@ -397,6 +398,70 @@ function renderEditor() {
 
 let activeWeekIdx = 0;
 let activeDayIdx  = 0;
+
+// ── 課表總覽 ──────────────────────────────────────────────────────
+window.openOverview = () => {
+  const drawer = document.getElementById('overview-drawer');
+  drawer.classList.remove('hidden');
+  renderOverview();
+};
+window.closeOverview = () => {
+  document.getElementById('overview-drawer').classList.add('hidden');
+};
+
+function renderOverview() {
+  const p = currentProgram;
+  if (!p) return;
+  const weeks = p.weeks || [];
+  const body = document.getElementById('overview-body');
+
+  if (!weeks.length) {
+    body.innerHTML = '<p class="muted" style="padding:16px">尚未新增週次</p>';
+    return;
+  }
+
+  // 統計
+  let totalDays = 0, totalEx = 0;
+  weeks.forEach(w => {
+    (w.days||[]).forEach(d => {
+      totalDays++;
+      (d.blocks||[]).forEach(b => { totalEx += (b.exercises||[]).length; });
+    });
+  });
+
+  body.innerHTML = `
+    <div class="ov-stats">
+      <div class="ov-stat"><span class="ov-num">${weeks.length}</span><span class="ov-label">週</span></div>
+      <div class="ov-stat"><span class="ov-num">${totalDays}</span><span class="ov-label">訓練日</span></div>
+      <div class="ov-stat"><span class="ov-num">${totalEx}</span><span class="ov-label">動作</span></div>
+    </div>` +
+  weeks.map((w, wi) => {
+    const days = w.days || [];
+    return `
+    <div class="ov-week">
+      <div class="ov-week-label">W${w.weekNum||wi+1}</div>
+      ${days.length ? days.map((d, di) => {
+        const blocks = d.blocks || [];
+        const exTotal = blocks.reduce((s,b)=>s+(b.exercises||[]).length, 0);
+        return `
+        <div class="ov-day" onclick="switchWeek(${wi});setTimeout(()=>switchDay(${wi},${di}),0);closeOverview()">
+          <div class="ov-day-label">D${d.dayNum||di+1}</div>
+          <div class="ov-day-body">
+            ${d.notes ? `<div class="ov-day-notes">${esc(d.notes)}</div>` : ''}
+            ${blocks.map((b, bi) => {
+              const exs = b.exercises || [];
+              return `<div class="ov-block">
+                <span class="ov-block-label">${esc(b.blockLabel||String.fromCharCode(65+bi))}區</span>
+                <span class="ov-block-exs">${exs.map(e=>`<span class="ov-ex-chip">${esc(e.name)}<span class="ov-ex-param">${e.sets||''}×${e.reps||''}</span></span>`).join('')}</span>
+              </div>`;
+            }).join('')}
+            <div class="ov-day-count">${exTotal} 個動作</div>
+          </div>
+        </div>`;
+      }).join('') : '<div class="muted small" style="padding:4px 8px 8px">無訓練日</div>'}
+    </div>`;
+  }).join('');
+}
 
 function renderWeekTabs(weeks) {
   const el = document.getElementById('week-tabs');
@@ -1264,6 +1329,46 @@ button:hover{opacity:.85}
 .picker-drag{width:32px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 4px}
 .btn-close-picker{background:transparent;color:var(--fg2);padding:6px 12px;font-size:13px}
 
+/* ── Overview drawer ─────────────────────────────────────────── */
+.btn-overview{padding:6px 12px;font-size:13px;border-radius:var(--radius);border:1px solid var(--border);
+  background:var(--bg2);color:var(--fg);cursor:pointer}
+.btn-overview:hover{border-color:var(--accent);color:var(--accent)}
+.btn-icon{background:none;border:none;color:var(--fg2);font-size:18px;cursor:pointer;
+  padding:4px 8px;border-radius:6px}
+.btn-icon:hover{background:var(--bg3)}
+.overview-drawer{position:fixed;inset:0;z-index:200;display:flex;justify-content:flex-end}
+.overview-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.5)}
+.overview-panel{position:relative;width:min(480px,96vw);background:var(--bg1);
+  display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:-4px 0 32px rgba(0,0,0,.4)}
+.overview-header{display:flex;align-items:center;justify-content:space-between;
+  padding:16px 20px;border-bottom:1px solid var(--border);flex-shrink:0}
+.overview-title{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:17px}
+#overview-body{overflow-y:auto;padding:12px 16px;flex:1}
+.ov-stats{display:flex;gap:12px;background:var(--bg2);border-radius:var(--radius);
+  padding:12px 16px;margin-bottom:16px}
+.ov-stat{display:flex;flex-direction:column;align-items:center;flex:1}
+.ov-num{font-size:22px;font-weight:700;color:var(--accent)}
+.ov-label{font-size:11px;color:var(--fg2)}
+.ov-week{margin-bottom:16px}
+.ov-week-label{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13px;
+  color:var(--accent);margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em}
+.ov-day{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  margin-bottom:6px;cursor:pointer;transition:border-color .15s;overflow:hidden}
+.ov-day:hover{border-color:var(--accent)}
+.ov-day-label{background:var(--bg3);padding:5px 12px;font-weight:700;font-size:12px;
+  display:inline-block}
+.ov-day-body{padding:8px 12px 10px}
+.ov-day-notes{font-size:12px;color:var(--fg2);margin-bottom:6px;font-style:italic}
+.ov-block{display:flex;align-items:flex-start;gap:6px;margin-bottom:5px;flex-wrap:wrap}
+.ov-block-label{font-size:11px;font-weight:700;color:var(--accent);min-width:24px;
+  padding-top:2px;flex-shrink:0}
+.ov-block-exs{display:flex;flex-wrap:wrap;gap:4px}
+.ov-ex-chip{background:var(--bg3);border-radius:4px;padding:2px 7px;font-size:11px;
+  display:flex;align-items:center;gap:4px}
+.ov-ex-param{color:var(--fg2);font-size:10px}
+.ov-day-count{font-size:11px;color:var(--fg2);margin-top:4px}
+
 /* ── Client management ───────────────────────────────────────── */
 .client-row{display:flex;align-items:center;justify-content:space-between;
   background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
@@ -1364,6 +1469,18 @@ button:hover{opacity:.85}
 <!-- 課表編輯器 -->
 <div id="page-editor" class="page hidden">
   <div id="editor-content"></div>
+</div>
+
+<!-- 課表總覽 drawer -->
+<div id="overview-drawer" class="overview-drawer hidden">
+  <div class="overview-backdrop" onclick="closeOverview()"></div>
+  <div class="overview-panel">
+    <div class="overview-header">
+      <span class="overview-title">課表總覽</span>
+      <button class="btn-icon" onclick="closeOverview()">✕</button>
+    </div>
+    <div id="overview-body"></div>
+  </div>
 </div>
 
 <!-- 客戶帳號管理 -->
