@@ -797,13 +797,16 @@ function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
       </div>
       <div class="ex-row-params">
         <input class="param-input" type="number" min="1" max="10" value="${ex.sets||3}"
-          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'sets',this.value)" placeholder="組">
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'sets',this.value);calcVolume(this)" placeholder="組">
         <span class="param-sep">×</span>
         <input class="param-input wide" value="${esc(ex.reps||'')}"
-          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'reps',this.value)" placeholder="次數">
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'reps',this.value);calcVolume(this)" placeholder="次數">
         <span class="param-sep">RPE</span>
         <input class="param-input" type="number" min="1" max="10" step="0.5" value="${ex.rpe||''}"
           onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'rpe',this.value)" placeholder="8">
+        <input class="param-input vol-kg-input" type="number" min="0" step="0.5" value="${ex.weight||''}"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'weight',this.value);calcVolume(this)" placeholder="kg">
+        <span class="param-sep vol-display" id="vol-${wIdx}-${dIdx}-${bIdx}-${eIdx}">${calcVolumeVal(ex.sets||3,ex.reps||'',ex.weight||'')}</span>
       </div>
       <div class="ex-row-notes">
         <input class="notes-input" value="${esc(ex.notes||'')}"
@@ -928,7 +931,7 @@ window.updateDayNotes = (wIdx, dIdx, val) => {
 window.updateExParam = (wIdx, dIdx, bIdx, eIdx, field, val) => {
   const ex = currentProgram.weeks[wIdx].days[dIdx].blocks[bIdx].exercises[eIdx];
   if (['sets'].includes(field)) ex[field] = parseInt(val)||3;
-  else if (['rpe'].includes(field)) ex[field] = parseFloat(val)||'';
+  else if (['rpe','weight'].includes(field)) ex[field] = val ? parseFloat(val) : '';
   else ex[field] = val;
 };
 
@@ -1127,9 +1130,11 @@ function renderClientProgramView(p) {
     el.innerHTML = `
       <button class="btn-back" onclick="renderClientView()">← 返回</button>
       <h2 class="prog-view-title">${esc(p.title||'')}</h2>
-      <div style="text-align:right;margin-bottom:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+        <button class="btn-fb-trigger" id="btn-toggle-progress" onclick="toggleProgressCharts('${p.id}')">📈 我的進度</button>
         <button class="btn-fb-trigger" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',null,null,null,null,'program','整張課表')">💬 課表回饋</button>
       </div>
+      <div id="progress-charts-container" class="hidden" style="margin-bottom:16px"></div>
       <div class="week-tabs">
         ${weeks.map((w,i)=>`<button class="week-tab${i===curW?' active':''}" onclick="cw=${i};cd=0;render()"}>W${w.weekNum||i+1}</button>`).join('')}
       </div>
@@ -1167,19 +1172,40 @@ function renderClientProgramView(p) {
   renderCurrent();
 }
 
+window.toggleProgressCharts = async (programId) => {
+  const container = document.getElementById('progress-charts-container');
+  const btn = document.getElementById('btn-toggle-progress');
+  if (!container) return;
+  if (!container.classList.contains('hidden')) {
+    container.classList.add('hidden');
+    if (btn) btn.textContent = '📈 我的進度';
+    return;
+  }
+  container.classList.remove('hidden');
+  if (btn) btn.textContent = '📈 收合進度';
+  await renderProgressCharts('progress-charts-container');
+};
+
 // ── 客戶端：回饋 Modal ────────────────────────────────────────────
 let _fbCtx = {};
 window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, exerciseIdx, type, locationLabel) => {
   _fbCtx = { programId, programTitle, weekIdx, dayIdx, blockIdx, exerciseIdx, type, locationLabel };
-  document.getElementById('fb-modal-title').textContent = `${locationLabel} 回饋`;
+  document.getElementById('fb-modal-title').textContent = `📝 ${locationLabel}`;
   document.getElementById('fb-modal-weight').value = '';
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
-  // 只有動作級別才顯示重量/RPE
+  // 只有動作級別才顯示重量/RPE 和上次記錄
   const isExercise = type === 'exercise';
   document.getElementById('fb-modal-metrics').style.display = isExercise ? '' : 'none';
   document.getElementById('fb-modal').classList.remove('hidden');
+  // 載入上次記錄
+  if (isExercise) {
+    loadPrevRecord(programId, weekIdx, dayIdx, blockIdx, exerciseIdx);
+  } else {
+    const el = document.getElementById('fb-prev-record');
+    if (el) el.textContent = '';
+  }
 };
 
 window.closeFeedbackModal = () => {
@@ -1236,6 +1262,185 @@ window.submitFeedback = async () => {
     btn.textContent = '送出';
   }
 };
+
+// ── 訓練量計算（Feature 1）────────────────────────────────────────
+function calcVolumeVal(sets, reps, weight) {
+  const s = Number(sets) || 0;
+  const w = Number(weight) || 0;
+  if (!s || !w) return '';
+  // reps 可能是 "6~10" 或 "6-10"，取平均
+  let r = 0;
+  const repStr = String(reps).trim();
+  const rangeMatch = repStr.match(/^(\d+)[~\-](\d+)$/);
+  if (rangeMatch) {
+    r = (Number(rangeMatch[1]) + Number(rangeMatch[2])) / 2;
+  } else {
+    r = Number(repStr) || 0;
+  }
+  if (!r) return '';
+  const vol = s * r * w;
+  return `= ${vol % 1 === 0 ? vol : vol.toFixed(1)} kg`;
+}
+
+function calcVolume(inputEl) {
+  // 找同一個 ex-row 裡的所有 param-input
+  const row = inputEl.closest('.ex-row');
+  if (!row) return;
+  const inputs = row.querySelectorAll('.param-input');
+  // 順序：組、次數（wide）、RPE、kg
+  let sets = '', reps = '', weight = '';
+  inputs.forEach(inp => {
+    if (inp.classList.contains('vol-kg-input')) weight = inp.value;
+    else if (inp.classList.contains('wide')) reps = inp.value;
+    else if (inp.placeholder === '組') sets = inp.value;
+  });
+  const volEl = row.querySelector('.vol-display');
+  if (volEl) volEl.textContent = calcVolumeVal(sets, reps, weight);
+}
+
+// ── 客戶進度折線圖（Feature 3）────────────────────────────────────
+let _progressChartVisible = false;
+
+async function renderProgressCharts(containerId) {
+  const user = currentUser;
+  if (!user) return;
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = '<div class="loading">載入進度資料…</div>';
+
+  try {
+    // 查詢該客戶所有 exercise 類型的回饋，有 weight 的
+    const q = query(
+      collection(db, 'feedback'),
+      where('clientId', '==', user.uid),
+      where('type', '==', 'exercise'),
+      orderBy('createdAt', 'asc'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    const records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .filter(r => r.weight && r.weight > 0 && r.locationLabel && r.createdAt);
+
+    if (records.length === 0) {
+      container.innerHTML = '<p class="muted" style="text-align:center;padding:24px">尚無訓練記錄（需先記錄重量才會出現圖表）</p>';
+      return;
+    }
+
+    // 按 locationLabel 分組
+    const byExercise = {};
+    records.forEach(r => {
+      const key = r.locationLabel;
+      if (!byExercise[key]) byExercise[key] = [];
+      byExercise[key].push(r);
+    });
+
+    // 只顯示有 ≥2 筆的動作
+    const exKeys = Object.keys(byExercise).filter(k => byExercise[k].length >= 2);
+    if (exKeys.length === 0) {
+      container.innerHTML = '<p class="muted" style="text-align:center;padding:24px">需要至少 2 筆相同動作記錄才能繪製進度圖</p>';
+      return;
+    }
+
+    container.innerHTML = exKeys.map(key => `
+      <div class="chart-card" style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:12px;margin-bottom:14px">
+        <div style="font-weight:600;font-size:13px;color:var(--accent);margin-bottom:8px">${esc(key)}</div>
+        <div style="overflow-x:auto">${drawLineChart(byExercise[key])}</div>
+      </div>`).join('');
+  } catch(e) {
+    container.innerHTML = `<p class="err">載入失敗：${esc(e.message)}</p>`;
+  }
+}
+
+function drawLineChart(records) {
+  const W = 320, H = 100, PAD = { top: 8, right: 8, bottom: 28, left: 36 };
+  const iW = W - PAD.left - PAD.right;
+  const iH = H - PAD.top - PAD.bottom;
+
+  const weights = records.map(r => r.weight);
+  const minW = Math.min(...weights);
+  const maxW = Math.max(...weights);
+  const range = maxW - minW || 1;
+
+  // 格式化日期
+  function fmtDate(ts) {
+    if (!ts) return '';
+    const d = ts.toDate ? ts.toDate() : new Date(ts);
+    return `${d.getMonth()+1}/${d.getDate()}`;
+  }
+
+  const pts = records.map((r, i) => {
+    const x = PAD.left + (i / (records.length - 1 || 1)) * iW;
+    const y = PAD.top + iH - ((r.weight - minW) / range) * iH;
+    return { x, y, weight: r.weight, date: fmtDate(r.createdAt) };
+  });
+
+  const polyline = pts.map(p => `${p.x},${p.y}`).join(' ');
+  // 填充區域
+  const fillPath = `M${pts[0].x},${PAD.top+iH} L${polyline.replace(/,/g,' ').split(' ').reduce((acc,v,i)=>i%2===0?acc+`${v},`:`acc${v} `,'')}` ;
+  const fillPts = `${pts[0].x},${PAD.top+iH} ${polyline} ${pts[pts.length-1].x},${PAD.top+iH}`;
+
+  // Y 軸刻度
+  const yTicks = [minW, maxW];
+  const yTicksSvg = yTicks.map(v => {
+    const y = PAD.top + iH - ((v - minW) / range) * iH;
+    return `<text x="${PAD.left-4}" y="${y+4}" text-anchor="end" font-size="9" fill="var(--fg2)">${v}</text>
+      <line x1="${PAD.left}" y1="${y}" x2="${PAD.left+iW}" y2="${y}" stroke="var(--border)" stroke-width="0.5"/>`;
+  }).join('');
+
+  // X 軸日期（最多顯示 5 個）
+  const step = Math.max(1, Math.floor(pts.length / 5));
+  const xLabels = pts.filter((_, i) => i % step === 0 || i === pts.length - 1).map(p =>
+    `<text x="${p.x}" y="${PAD.top+iH+16}" text-anchor="middle" font-size="9" fill="var(--fg2)">${p.date}</text>`
+  ).join('');
+
+  // 資料點和 tooltip
+  const circles = pts.map(p =>
+    `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--accent)" stroke="var(--bg2)" stroke-width="1.5">
+      <title>${p.date}: ${p.weight}kg</title>
+    </circle>`
+  ).join('');
+
+  return `<svg width="100%" viewBox="0 0 ${W} ${H}" style="min-width:260px;max-width:500px">
+    <polygon points="${fillPts}" fill="var(--accent)" opacity="0.08"/>
+    <polyline points="${polyline}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
+    ${yTicksSvg}
+    ${xLabels}
+    ${circles}
+  </svg>`;
+}
+
+// ── 客戶端：回饋 Modal 升級（Feature 2）──────────────────────────
+// 開啟時顯示上次記錄供參考
+async function loadPrevRecord(programId, weekIdx, dayIdx, blockIdx, exerciseIdx) {
+  const el = document.getElementById('fb-prev-record');
+  if (!el) return;
+  el.textContent = '';
+  const user = currentUser;
+  if (!user || weekIdx === null) return;
+  try {
+    const q = query(
+      collection(db, 'feedback'),
+      where('clientId', '==', user.uid),
+      where('programId', '==', programId),
+      where('type', '==', 'exercise'),
+      where('blockIdx', '==', blockIdx),
+      where('exerciseIdx', '==', exerciseIdx),
+      orderBy('createdAt', 'desc'),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const prev = snap.docs[0].data();
+      const parts = [];
+      if (prev.weight) parts.push(`${prev.weight}kg`);
+      if (prev.rpe) parts.push(`RPE ${prev.rpe}`);
+      if (prev.content) parts.push(prev.content);
+      const ts = prev.createdAt?.toDate?.();
+      const dateStr = ts ? `${ts.getMonth()+1}/${ts.getDate()}` : '';
+      el.textContent = parts.length ? `上次 (${dateStr})：${parts.join('・')}` : '';
+    }
+  } catch(_) {}
+}
 
 // ── 工具函數 ──────────────────────────────────────────────────────
 function esc(s) {
@@ -1786,6 +1991,11 @@ button:hover{opacity:.85}
   padding:3px 10px;border-radius:6px;font-size:12px;cursor:pointer}
 .btn-fb-trigger:hover{border-color:var(--accent);color:var(--accent)}
 
+/* ── Volume Load Display ─────────────────────────────────────── */
+.vol-kg-input{width:52px;background:color-mix(in srgb,var(--accent) 8%,var(--bg3))}
+.vol-display{font-size:11px;color:var(--accent);font-weight:600;white-space:nowrap;
+  min-width:50px;padding:0 2px}
+
 /* ── Toast ───────────────────────────────────────────────────── */
 #fb-toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
   background:var(--accent);color:#fff;padding:8px 20px;border-radius:20px;
@@ -1910,6 +2120,7 @@ button:hover{opacity:.85}
 <div id="fb-modal" class="hidden" onclick="if(event.target===this)closeFeedbackModal()">
   <div id="fb-modal-panel">
     <h4 id="fb-modal-title">回饋</h4>
+    <div id="fb-prev-record" style="font-size:12px;color:var(--accent);background:rgba(79,110,247,.1);border-radius:6px;padding:5px 10px;margin-bottom:10px;min-height:0;display:block"></div>
     <div id="fb-modal-metrics">
       <div class="fb-modal-row" style="display:flex;gap:10px">
         <div style="flex:1">
@@ -1929,7 +2140,7 @@ button:hover{opacity:.85}
     <div class="fb-err" id="fb-modal-err"></div>
     <div class="fb-modal-actions">
       <button class="btn-secondary" onclick="closeFeedbackModal()">取消</button>
-      <button class="btn-primary" id="fb-submit-btn" onclick="submitFeedback()">送出</button>
+      <button class="btn-primary" id="fb-submit-btn" onclick="submitFeedback()">送出記錄</button>
     </div>
   </div>
 </div>
