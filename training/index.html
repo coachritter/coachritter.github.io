@@ -1,1 +1,1277 @@
-a
+<!DOCTYPE html>
+<html lang="zh-TW" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>CoachRitter 訓練課表系統</title>
+<link rel="manifest" href="/training/manifest.json">
+<meta name="theme-color" content="#4F6EF7">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+
+<!-- Firebase SDK v10 -->
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged }
+  from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getFirestore, collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc,
+         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch }
+  from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+// ── Firebase config（待填入） ──────────────────────────────────────
+const firebaseConfig = {
+  apiKey: "AIzaSyBvcM3Q6i9XJgBJmO7jlXkhzOcNYIGB0HE",
+  authDomain: "coach-ritter-fatigue-5267a.firebaseapp.com",
+  projectId: "coach-ritter-fatigue-5267a",
+  storageBucket: "coach-ritter-fatigue-5267a.firebasestorage.app",
+  messagingSenderId: "535118075615",
+  appId: "1:535118075615:web:7ab73d25620b07f9907b6a"
+};
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db   = getFirestore(app);
+
+// ── 全域狀態 ──────────────────────────────────────────────────────
+let currentUser  = null;
+let userRole     = null;   // 'admin' | 'client'
+let exercises    = [];     // 本地快取的動作資料庫
+let currentProgram = null; // 編輯中的課表
+
+// ── 分頁路由 ──────────────────────────────────────────────────────
+const PAGES = {
+  login:    document.getElementById('page-login'),
+  home:     document.getElementById('page-home'),
+  library:  document.getElementById('page-library'),
+  programs: document.getElementById('page-programs'),
+  editor:   document.getElementById('page-editor'),
+  client:   document.getElementById('page-client'),
+  view:     document.getElementById('page-view'),
+};
+
+function showPage(name) {
+  Object.values(PAGES).forEach(p => p && p.classList.add('hidden'));
+  if (PAGES[name]) PAGES[name].classList.remove('hidden');
+  window.scrollTo(0, 0);
+}
+
+// ── Auth 狀態監聽 ─────────────────────────────────────────────────
+onAuthStateChanged(auth, async user => {
+  if (!user) { currentUser = null; userRole = null; showPage('login'); return; }
+  currentUser = user;
+  // 判斷角色：讀取 clients 文件
+  const clientSnap = await getDoc(doc(db, 'clients', user.uid));
+  if (clientSnap.exists()) {
+    const data = clientSnap.data();
+    userRole = data.role || 'client';
+  } else {
+    userRole = 'admin'; // 若 clients 裡沒有 → 教練端
+  }
+  renderNav();
+  if (userRole === 'admin') {
+    await loadExercises();
+    showPage('home');
+    renderHome();
+  } else {
+    showPage('view');
+    renderClientView();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+// 登入
+// ══════════════════════════════════════════════════════════════════
+document.getElementById('btn-login').addEventListener('click', async () => {
+  const email = document.getElementById('login-email').value.trim();
+  const pass  = document.getElementById('login-pass').value;
+  const err   = document.getElementById('login-error');
+  err.textContent = '';
+  try {
+    await signInWithEmailAndPassword(auth, email, pass);
+  } catch(e) {
+    err.textContent = '帳號或密碼錯誤';
+  }
+});
+
+document.getElementById('login-pass').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('btn-login').click();
+});
+
+document.getElementById('btn-logout').addEventListener('click', () => signOut(auth));
+
+// ══════════════════════════════════════════════════════════════════
+// 導覽列
+// ══════════════════════════════════════════════════════════════════
+function renderNav() {
+  const nav = document.getElementById('main-nav');
+  if (userRole === 'admin') {
+    nav.innerHTML = `
+      <button class="nav-btn active" data-page="home">首頁</button>
+      <button class="nav-btn" data-page="library">動作庫</button>
+      <button class="nav-btn" data-page="programs">課表管理</button>
+      <button class="nav-btn" data-page="client">客戶帳號</button>`;
+  } else {
+    nav.innerHTML = `<button class="nav-btn active" data-page="view">我的課表</button>`;
+  }
+  nav.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      nav.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const page = btn.dataset.page;
+      showPage(page);
+      if (page === 'library') renderLibrary();
+      if (page === 'programs') renderPrograms();
+      if (page === 'client') renderClientMgmt();
+      if (page === 'home') renderHome();
+    });
+  });
+  document.getElementById('topbar').classList.remove('hidden');
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 首頁（教練端）
+// ══════════════════════════════════════════════════════════════════
+async function renderHome() {
+  const el = document.getElementById('home-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  try {
+    const [exSnap, pgSnap, clSnap] = await Promise.all([
+      getDocs(collection(db, 'exercises')),
+      getDocs(collection(db, 'programs')),
+      getDocs(query(collection(db, 'clients'), where('role','==','client')))
+    ]);
+    el.innerHTML = `
+      <div class="stats-row">
+        <div class="stat-card">
+          <div class="stat-num">${exSnap.size}</div>
+          <div class="stat-label">動作庫</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num">${pgSnap.size}</div>
+          <div class="stat-label">課表數</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num">${clSnap.size}</div>
+          <div class="stat-label">客戶數</div>
+        </div>
+      </div>
+      <div class="quick-actions">
+        <button class="btn-primary" onclick="goNewProgram()">＋ 新增課表</button>
+        <button class="btn-secondary" onclick="goLibrary()">動作資料庫</button>
+        ${exSnap.size===0?`<button id="seed-btn" class="btn-secondary" onclick="seedExercises()" style="color:var(--warn);border-color:var(--warn)">📥 匯入動作庫 (188筆)</button>`:''}
+      </div>
+      <div id="recent-programs"></div>`;
+    // 最近課表
+    const recent = pgSnap.docs.slice(0,5).map(d => ({id:d.id,...d.data()}));
+    renderRecentPrograms(recent);
+  } catch(e) { el.innerHTML = `<p class="err">載入失敗：${e.message}</p>`; }
+}
+
+function renderRecentPrograms(list) {
+  const el = document.getElementById('recent-programs');
+  if (!list.length) { el.innerHTML = '<p class="muted">尚無課表</p>'; return; }
+  el.innerHTML = `<h3 class="section-title">最近課表</h3>` +
+    list.map(p => `
+      <div class="program-card" onclick="openProgram('${p.id}')">
+        <div class="program-title">${esc(p.title||'(未命名)')}</div>
+        <div class="program-meta">
+          ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+          ${p.weeks?.length||0}週
+        </div>
+      </div>`).join('');
+}
+
+window.goNewProgram = () => { currentProgram = null; showPage('editor'); renderEditor(); };
+window.goLibrary = () => { showPage('library'); renderLibrary(); };
+window.openProgram = (id) => { showPage('editor'); loadProgramForEdit(id); };
+
+// ══════════════════════════════════════════════════════════════════
+// 動作資料庫
+// ══════════════════════════════════════════════════════════════════
+async function loadExercises() {
+  const snap = await getDocs(query(collection(db,'exercises'), orderBy('category'), orderBy('name')));
+  exercises = snap.docs.map(d => ({id:d.id, ...d.data()}));
+}
+
+function renderLibrary() {
+  const el = document.getElementById('library-content');
+  el.innerHTML = `
+    <div class="toolbar">
+      <input id="lib-search" class="search-input" placeholder="搜尋動作…" oninput="filterLibrary()">
+      <select id="lib-cat" onchange="filterLibrary()">
+        <option value="">全部類別</option>
+        ${[...new Set(exercises.map(e=>e.category))].sort().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+      </select>
+      <button class="btn-primary" onclick="openExerciseModal()">＋ 新增動作</button>
+    </div>
+    <div id="lib-list" class="exercise-grid"></div>`;
+  filterLibrary();
+}
+
+window.filterLibrary = () => {
+  const q   = (document.getElementById('lib-search')?.value||'').toLowerCase();
+  const cat = document.getElementById('lib-cat')?.value||'';
+  const filtered = exercises.filter(e =>
+    (!q || e.name.toLowerCase().includes(q)) &&
+    (!cat || e.category === cat)
+  );
+  const el = document.getElementById('lib-list');
+  el.innerHTML = filtered.length
+    ? filtered.map(e => `
+        <div class="ex-card">
+          <div class="ex-name">${esc(e.name)}</div>
+          <div class="ex-cat"><span class="cat-chip cat-${catClass(e.category)}">${esc(e.category)}</span></div>
+          ${e.youtubeUrl ? `<a class="ex-yt" href="${esc(e.youtubeUrl)}" target="_blank">▶ YouTube</a>` : ''}
+          <div class="ex-actions">
+            <button class="btn-sm" onclick='openExerciseModal(${JSON.stringify(e)})'>編輯</button>
+            <button class="btn-sm btn-danger" onclick="deleteExercise('${e.id}','${esc(e.name)}')">刪除</button>
+          </div>
+        </div>`).join('')
+    : '<p class="muted">沒有符合的動作</p>';
+};
+
+function catClass(cat) {
+  const map = {'準備活動':'warm','基礎力量':'strength','爆發協調':'power',
+    '核心穩定':'core','功能動作':'func','敏捷能力':'agile','藥球動作':'medicine',
+    '最大力量':'max','活動度練習':'mobility','水袋系列':'bag',
+    '壺鈴功能動作':'kb','體能循環課表':'circuit','輔助項':'aux'};
+  return map[cat]||'other';
+}
+
+// Modal 新增/編輯動作
+window.openExerciseModal = (ex=null) => {
+  const isEdit = !!ex;
+  const m = document.getElementById('modal-exercise');
+  m.innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+    <div class="modal-box">
+      <h3>${isEdit?'編輯動作':'新增動作'}</h3>
+      <label>動作名稱 <input id="ex-name" value="${isEdit?esc(ex.name):''}"></label>
+      <label>類別
+        <select id="ex-cat">
+          ${['準備活動','基礎力量','爆發協調','核心穩定','功能動作','敏捷能力','藥球動作',
+             '最大力量','活動度練習','水袋系列','壺鈴功能動作','體能循環課表','輔助項']
+            .map(c=>`<option${isEdit&&ex.category===c?' selected':''}>${c}</option>`).join('')}
+        </select>
+      </label>
+      <label>器材 <input id="ex-equip" value="${isEdit?esc(ex.equipment||''):''}"></label>
+      <label>預設組數 <input id="ex-sets" type="number" min="1" max="10" value="${isEdit?ex.defaultSets||'':3}"></label>
+      <label>預設次數 <input id="ex-reps" value="${isEdit?esc(ex.defaultReps||''):'6~10'}"></label>
+      <label>預設RPE <input id="ex-rpe" type="number" min="1" max="10" step="0.5" value="${isEdit?ex.defaultRPE||'':7}"></label>
+      <label>YouTube連結 <input id="ex-yt" value="${isEdit?esc(ex.youtubeUrl||''):''}" placeholder="https://youtu.be/..."></label>
+      <label>備註 <input id="ex-notes" value="${isEdit?esc(ex.notes||''):''}"></label>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
+        <button class="btn-primary" onclick="saveExercise(${isEdit?`'${ex.id}'`:'null'})">${isEdit?'儲存':'新增'}</button>
+      </div>
+    </div>`;
+  m.classList.remove('hidden');
+};
+
+window.saveExercise = async (id) => {
+  const data = {
+    name:        document.getElementById('ex-name').value.trim(),
+    category:    document.getElementById('ex-cat').value,
+    equipment:   document.getElementById('ex-equip').value.trim(),
+    defaultSets: parseInt(document.getElementById('ex-sets').value)||3,
+    defaultReps: document.getElementById('ex-reps').value.trim(),
+    defaultRPE:  parseFloat(document.getElementById('ex-rpe').value)||7,
+    youtubeUrl:  document.getElementById('ex-yt').value.trim(),
+    notes:       document.getElementById('ex-notes').value.trim(),
+  };
+  if (!data.name) { alert('請輸入動作名稱'); return; }
+  try {
+    if (id) {
+      await updateDoc(doc(db,'exercises',id), data);
+      const idx = exercises.findIndex(e=>e.id===id);
+      if (idx>=0) exercises[idx] = {id,...data};
+    } else {
+      const ref = await addDoc(collection(db,'exercises'), data);
+      exercises.push({id:ref.id,...data});
+    }
+    closeModal('modal-exercise');
+    filterLibrary();
+  } catch(e) { alert('儲存失敗：'+e.message); }
+};
+
+window.deleteExercise = async (id, name) => {
+  if (!confirm(`確定刪除「${name}」？`)) return;
+  await deleteDoc(doc(db,'exercises',id));
+  exercises = exercises.filter(e=>e.id!==id);
+  filterLibrary();
+};
+
+window.closeModal = (id) => document.getElementById(id).classList.add('hidden');
+
+// ══════════════════════════════════════════════════════════════════
+// 課表列表
+// ══════════════════════════════════════════════════════════════════
+async function renderPrograms() {
+  const el = document.getElementById('programs-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  const snap = await getDocs(query(collection(db,'programs'), orderBy('createdAt','desc')));
+  const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  el.innerHTML = `
+    <div class="toolbar">
+      <button class="btn-primary" onclick="goNewProgram()">＋ 新增課表</button>
+      <input class="search-input" placeholder="搜尋課表…" oninput="filterPrograms(this.value)">
+    </div>
+    <div id="program-list">` +
+    (list.length ? list.map(p=>`
+      <div class="program-row" onclick="openProgram('${p.id}')">
+        <div>
+          <div class="program-title">${esc(p.title||'(未命名)')}</div>
+          <div class="program-meta muted">${p.weeks?.length||0}週 · ${(p.clientIds||[]).length}位客戶</div>
+        </div>
+        <div class="program-row-right">
+          ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+        </div>
+      </div>`).join('')
+    : '<p class="muted">尚無課表</p>') + `</div>`;
+}
+
+window.filterPrograms = (q) => {
+  document.querySelectorAll('.program-row').forEach(el => {
+    const t = el.querySelector('.program-title')?.textContent.toLowerCase()||'';
+    el.style.display = t.includes(q.toLowerCase()) ? '' : 'none';
+  });
+};
+
+// ══════════════════════════════════════════════════════════════════
+// 課表編輯器
+// ══════════════════════════════════════════════════════════════════
+async function loadProgramForEdit(id) {
+  const snap = await getDoc(doc(db,'programs',id));
+  currentProgram = {id, ...snap.data()};
+  renderEditor();
+}
+
+function renderEditor() {
+  const el = document.getElementById('editor-content');
+  const p  = currentProgram || { title:'', status:'draft', weeks:[], clientIds:[] };
+  const weeks = p.weeks||[];
+
+  el.innerHTML = `
+    <div class="editor-header">
+      <input id="prog-title" class="title-input" placeholder="課表名稱…" value="${esc(p.title||'')}">
+      <div class="editor-actions">
+        <button class="btn-secondary" onclick="saveProgram('draft')">儲存草稿</button>
+        <button class="btn-primary" onclick="saveProgram('published')">發布給客戶</button>
+      </div>
+    </div>
+    <div class="week-tabs" id="week-tabs"></div>
+    <div id="week-content"></div>
+    <button class="btn-add-week" onclick="addWeek()">＋ 新增週次</button>`;
+
+  renderWeekTabs(weeks);
+  if (weeks.length) renderWeekContent(weeks[0], 0);
+}
+
+let activeWeekIdx = 0;
+let activeDayIdx  = 0;
+
+function renderWeekTabs(weeks) {
+  const el = document.getElementById('week-tabs');
+  el.innerHTML = weeks.map((w,i)=>`
+    <button class="week-tab${i===activeWeekIdx?' active':''}" onclick="switchWeek(${i})">W${w.weekNum||i+1}</button>
+  `).join('') || '';
+}
+
+window.switchWeek = (idx) => {
+  activeWeekIdx = idx;
+  activeDayIdx  = 0;
+  const p = currentProgram || {};
+  renderWeekTabs(p.weeks||[]);
+  renderWeekContent((p.weeks||[])[idx], idx);
+};
+
+function renderWeekContent(week, wIdx) {
+  const el = document.getElementById('week-content');
+  if (!week) { el.innerHTML = ''; return; }
+  const days = week.days||[];
+  el.innerHTML = `
+    <div class="day-tabs" id="day-tabs"></div>
+    <div id="day-content"></div>
+    <button class="btn-add-day" onclick="addDay(${wIdx})">＋ 新增訓練日</button>`;
+  renderDayTabs(days, wIdx);
+  if (days.length) renderDayContent(days[activeDayIdx]||days[0], wIdx, activeDayIdx);
+}
+
+function renderDayTabs(days, wIdx) {
+  const el = document.getElementById('day-tabs');
+  el.innerHTML = days.map((d,i)=>`
+    <button class="day-tab${i===activeDayIdx?' active':''}" onclick="switchDay(${wIdx},${i})">D${d.dayNum||i+1}</button>
+  `).join('');
+}
+
+window.switchDay = (wIdx, dIdx) => {
+  activeDayIdx = dIdx;
+  const week = (currentProgram?.weeks||[])[wIdx];
+  if (!week) return;
+  renderDayTabs(week.days||[], wIdx);
+  renderDayContent((week.days||[])[dIdx], wIdx, dIdx);
+};
+
+function renderDayContent(day, wIdx, dIdx) {
+  const el = document.getElementById('day-content');
+  if (!day) { el.innerHTML=''; return; }
+  const blocks = day.blocks||[];
+  el.innerHTML = `
+    <div class="day-header">
+      <input class="day-label-input" placeholder="訓練日備註…" value="${esc(day.notes||'')}"
+        onchange="updateDayNotes(${wIdx},${dIdx},this.value)">
+      <button class="btn-sm btn-danger" onclick="removeDay(${wIdx},${dIdx})">刪除此日</button>
+    </div>
+    <div id="blocks-container">
+      ${blocks.map((b,bIdx)=>renderBlock(b,wIdx,dIdx,bIdx)).join('')}
+    </div>
+    <button class="btn-add-block" onclick="addBlock(${wIdx},${dIdx})">＋ 新增區塊</button>`;
+}
+
+function renderBlock(block, wIdx, dIdx, bIdx) {
+  const exercises = block.exercises||[];
+  return `
+    <div class="block" id="block-${bIdx}">
+      <div class="block-header">
+        <span class="block-label">${esc(block.blockLabel||String.fromCharCode(65+bIdx))}區</span>
+        <button class="btn-sm btn-danger" onclick="removeBlock(${wIdx},${dIdx},${bIdx})">✕</button>
+      </div>
+      <div class="block-exercises">
+        ${exercises.map((ex,eIdx)=>renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx)).join('')}
+      </div>
+      <button class="btn-add-ex" onclick="openExPicker(${wIdx},${dIdx},${bIdx})">＋ 新增動作</button>
+    </div>`;
+}
+
+function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
+  const label = String.fromCharCode(65+bIdx)+(eIdx+1);
+  return `
+    <div class="ex-row">
+      <div class="ex-row-label">${label}</div>
+      <div class="ex-row-name">
+        ${esc(ex.name)}
+        ${ex.youtubeUrl ? `<a href="${esc(ex.youtubeUrl)}" target="_blank" class="yt-link">▶</a>` : ''}
+      </div>
+      <div class="ex-row-params">
+        <input class="param-input" type="number" min="1" max="10" value="${ex.sets||3}"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'sets',this.value)" placeholder="組">
+        <span class="param-sep">×</span>
+        <input class="param-input wide" value="${esc(ex.reps||'')}"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'reps',this.value)" placeholder="次數">
+        <span class="param-sep">RPE</span>
+        <input class="param-input" type="number" min="1" max="10" step="0.5" value="${ex.rpe||''}"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'rpe',this.value)" placeholder="8">
+      </div>
+      <div class="ex-row-notes">
+        <input class="notes-input" value="${esc(ex.notes||'')}"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'notes',this.value)" placeholder="備註…">
+      </div>
+      <button class="btn-sm btn-danger ex-remove" onclick="removeExercise(${wIdx},${dIdx},${bIdx},${eIdx})">✕</button>
+    </div>`;
+}
+
+// 動作選擇器（底部滑出）
+window.openExPicker = (wIdx, dIdx, bIdx) => {
+  const picker = document.getElementById('ex-picker');
+  picker.dataset.wIdx = wIdx;
+  picker.dataset.dIdx = dIdx;
+  picker.dataset.bIdx = bIdx;
+  picker.classList.remove('hidden');
+  renderExPicker('');
+  document.getElementById('picker-search').value = '';
+  document.getElementById('picker-search').focus();
+};
+
+window.closeExPicker = () => document.getElementById('ex-picker').classList.add('hidden');
+
+function renderExPicker(q) {
+  const catFilter = document.getElementById('picker-cat')?.value||'';
+  const filtered = exercises.filter(e =>
+    (!q || e.name.toLowerCase().includes(q.toLowerCase())) &&
+    (!catFilter || e.category === catFilter)
+  );
+  const el = document.getElementById('picker-list');
+  el.innerHTML = filtered.map(e => `
+    <div class="picker-item" onclick="pickExercise('${e.id}')">
+      <div class="picker-name">${esc(e.name)}</div>
+      <div class="picker-meta">
+        <span class="cat-chip cat-${catClass(e.category)}">${esc(e.category)}</span>
+        ${e.youtubeUrl?'<span class="has-yt">▶</span>':''}
+      </div>
+    </div>`).join('') || '<p class="muted">沒有符合結果</p>';
+}
+
+window.pickExercise = (exId) => {
+  const ex = exercises.find(e=>e.id===exId);
+  if (!ex) return;
+  const picker = document.getElementById('ex-picker');
+  const wIdx = parseInt(picker.dataset.wIdx);
+  const dIdx = parseInt(picker.dataset.dIdx);
+  const bIdx = parseInt(picker.dataset.bIdx);
+  const p = currentProgram;
+  if (!p.weeks[wIdx].days[dIdx].blocks[bIdx].exercises)
+    p.weeks[wIdx].days[dIdx].blocks[bIdx].exercises = [];
+  p.weeks[wIdx].days[dIdx].blocks[bIdx].exercises.push({
+    exerciseId: ex.id,
+    name: ex.name,
+    sets: ex.defaultSets||3,
+    reps: ex.defaultReps||'',
+    rpe:  ex.defaultRPE||'',
+    notes: '',
+    youtubeUrl: ex.youtubeUrl||'',
+  });
+  closeExPicker();
+  renderWeekContent(p.weeks[wIdx], wIdx);
+  renderDayTabs(p.weeks[wIdx].days, wIdx);
+  renderDayContent(p.weeks[wIdx].days[dIdx], wIdx, dIdx);
+};
+
+// 資料操作
+window.addWeek = () => {
+  if (!currentProgram) currentProgram = {title:'',status:'draft',weeks:[],clientIds:[]};
+  const wNum = (currentProgram.weeks||[]).length+1;
+  currentProgram.weeks.push({weekNum:wNum, days:[]});
+  activeWeekIdx = currentProgram.weeks.length-1;
+  activeDayIdx  = 0;
+  renderEditor();
+};
+
+window.addDay = (wIdx) => {
+  const week = currentProgram.weeks[wIdx];
+  const dNum = (week.days||[]).length+1;
+  if (!week.days) week.days = [];
+  week.days.push({dayNum:dNum, notes:'', blocks:[]});
+  activeDayIdx = week.days.length-1;
+  renderWeekContent(week, wIdx);
+  renderDayTabs(week.days, wIdx);
+  renderDayContent(week.days[activeDayIdx], wIdx, activeDayIdx);
+};
+
+window.addBlock = (wIdx, dIdx) => {
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  if (!day.blocks) day.blocks = [];
+  const idx = day.blocks.length;
+  day.blocks.push({blockLabel: String.fromCharCode(65+idx), exercises:[]});
+  renderDayContent(day, wIdx, dIdx);
+};
+
+window.removeBlock = (wIdx, dIdx, bIdx) => {
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  day.blocks.splice(bIdx,1);
+  renderDayContent(day, wIdx, dIdx);
+};
+
+window.removeDay = (wIdx, dIdx) => {
+  const week = currentProgram.weeks[wIdx];
+  week.days.splice(dIdx,1);
+  activeDayIdx = Math.max(0,dIdx-1);
+  renderWeekContent(week, wIdx);
+};
+
+window.removeExercise = (wIdx, dIdx, bIdx, eIdx) => {
+  currentProgram.weeks[wIdx].days[dIdx].blocks[bIdx].exercises.splice(eIdx,1);
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  renderDayContent(day, wIdx, dIdx);
+};
+
+window.updateDayNotes = (wIdx, dIdx, val) => {
+  currentProgram.weeks[wIdx].days[dIdx].notes = val;
+};
+
+window.updateExParam = (wIdx, dIdx, bIdx, eIdx, field, val) => {
+  const ex = currentProgram.weeks[wIdx].days[dIdx].blocks[bIdx].exercises[eIdx];
+  if (['sets'].includes(field)) ex[field] = parseInt(val)||3;
+  else if (['rpe'].includes(field)) ex[field] = parseFloat(val)||'';
+  else ex[field] = val;
+};
+
+// 儲存課表
+window.saveProgram = async (status) => {
+  const p = currentProgram || {weeks:[], clientIds:[]};
+  p.title  = document.getElementById('prog-title')?.value?.trim()||'(未命名)';
+  p.status = status;
+  if (!p.createdAt) p.createdAt = serverTimestamp();
+  if (status==='published') p.publishedAt = serverTimestamp();
+  try {
+    if (p.id) {
+      await updateDoc(doc(db,'programs',p.id), p);
+    } else {
+      const ref = await addDoc(collection(db,'programs'), p);
+      p.id = ref.id;
+      currentProgram = p;
+    }
+    alert(status==='published' ? '課表已發布！' : '草稿已儲存');
+  } catch(e) { alert('儲存失敗：'+e.message); }
+};
+
+// ══════════════════════════════════════════════════════════════════
+// 客戶帳號管理
+// ══════════════════════════════════════════════════════════════════
+async function renderClientMgmt() {
+  const el = document.getElementById('client-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  const snap = await getDocs(query(collection(db,'clients'), where('role','==','client')));
+  const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  el.innerHTML = `
+    <div class="toolbar">
+      <h3>客戶帳號</h3>
+    </div>
+    <div class="client-note">
+      <p>💡 客戶帳號請於 <a href="https://console.firebase.google.com" target="_blank">Firebase Console → Authentication</a> 新增，
+      使用 Email/Password 方式，新增後再到 Firestore 的 <code>clients/{uid}</code> 建立文件設定 <code>role: "client"</code> 與姓名。</p>
+    </div>
+    <div class="client-list">` +
+    (list.length ? list.map(c=>`
+      <div class="client-row">
+        <div>
+          <div class="client-name">${esc(c.name||c.displayName||c.email||c.id)}</div>
+          <div class="muted small">${esc(c.email||'')}</div>
+        </div>
+        <button class="btn-sm" onclick="assignProgram('${c.id}')">指派課表</button>
+      </div>`).join('')
+    : '<p class="muted">尚無客戶帳號</p>') + `</div>`;
+}
+
+window.assignProgram = async (clientId) => {
+  const snap = await getDocs(collection(db,'programs'));
+  const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  const m = document.getElementById('modal-exercise');
+  m.innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+    <div class="modal-box">
+      <h3>指派課表</h3>
+      <p>選擇要指派的課表：</p>
+      <div style="max-height:300px;overflow-y:auto">
+        ${list.map(p=>`
+          <div class="picker-item" onclick="doAssign('${clientId}','${p.id}');closeModal('modal-exercise')">
+            <div class="picker-name">${esc(p.title||'(未命名)')}</div>
+            <div class="picker-meta">${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}</div>
+          </div>`).join('')}
+      </div>
+      <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
+    </div>`;
+  m.classList.remove('hidden');
+};
+
+window.doAssign = async (clientId, programId) => {
+  const ref = doc(db,'programs',programId);
+  const snap = await getDoc(ref);
+  const data = snap.data()||{};
+  const ids = [...new Set([...(data.clientIds||[]), clientId])];
+  await updateDoc(ref, {clientIds: ids});
+  alert('已指派課表');
+};
+
+// ══════════════════════════════════════════════════════════════════
+// 客戶端：看課表
+// ══════════════════════════════════════════════════════════════════
+async function renderClientView() {
+  const el = document.getElementById('view-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  const uid = currentUser.uid;
+  const snap = await getDocs(query(collection(db,'programs'),
+    where('clientIds','array-contains',uid),
+    where('status','==','published')));
+  const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  if (!list.length) {
+    el.innerHTML = '<p class="muted" style="margin-top:2rem;text-align:center">教練尚未發布課表</p>';
+    return;
+  }
+  el.innerHTML = `
+    <h3 class="section-title">我的課表</h3>
+    ${list.map(p=>`
+      <div class="program-card" onclick="openClientProgram('${p.id}')">
+        <div class="program-title">${esc(p.title||'(未命名)')}</div>
+        <div class="program-meta muted">${p.weeks?.length||0}週</div>
+      </div>`).join('')}`;
+}
+
+window.openClientProgram = async (id) => {
+  const snap = await getDoc(doc(db,'programs',id));
+  const p = {id, ...snap.data()};
+  renderClientProgramView(p);
+};
+
+function renderClientProgramView(p) {
+  const el = document.getElementById('view-content');
+  const weeks = p.weeks||[];
+  let curW = 0, curD = 0;
+
+  function renderCurrent() {
+    const week = weeks[curW];
+    const days = week?.days||[];
+    const day  = days[curD];
+    const blocks = day?.blocks||[];
+    el.innerHTML = `
+      <button class="btn-back" onclick="renderClientView()">← 返回</button>
+      <h2 class="prog-view-title">${esc(p.title||'')}</h2>
+      <div class="week-tabs">
+        ${weeks.map((w,i)=>`<button class="week-tab${i===curW?' active':''}" onclick="cw=${i};cd=0;render()"}>W${w.weekNum||i+1}</button>`).join('')}
+      </div>
+      <div class="day-tabs">
+        ${days.map((d,i)=>`<button class="day-tab${i===curD?' active':''}" onclick="cd=${i};render()">D${d.dayNum||i+1}</button>`).join('')}
+      </div>
+      ${day?.notes ? `<div class="day-notes">${esc(day.notes)}</div>` : ''}
+      ${blocks.map((b,bIdx)=>`
+        <div class="block client-block">
+          <div class="block-header"><span class="block-label">${esc(b.blockLabel||String.fromCharCode(65+bIdx))}區</span></div>
+          ${(b.exercises||[]).map((ex,eIdx)=>`
+            <div class="ex-row-client">
+              <div class="ex-row-label">${String.fromCharCode(65+bIdx)+(eIdx+1)}</div>
+              <div class="ex-row-name">
+                ${esc(ex.name)}
+                ${ex.youtubeUrl ? `<a href="${esc(ex.youtubeUrl)}" target="_blank" class="yt-link-client">▶ 影片</a>` : ''}
+              </div>
+              <div class="ex-row-params-client">
+                ${ex.sets||''}組 × ${esc(ex.reps||'')} ${ex.rpe?`RPE ${ex.rpe}`:''}
+              </div>
+              ${ex.notes ? `<div class="ex-notes-client">${esc(ex.notes)}</div>` : ''}
+            </div>`).join('')}
+        </div>`).join('')}`;
+  }
+
+  // 簡單的本頁路由（不用 pushState）
+  window.cw = curW; window.cd = curD;
+  window.render = () => { curW = window.cw; curD = window.cd; renderCurrent(); };
+  renderCurrent();
+}
+
+// ── 工具函數 ──────────────────────────────────────────────────────
+function esc(s) {
+  return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 動作資料庫 Seed（首次匯入 188 筆動作）
+// ══════════════════════════════════════════════════════════════════
+const EXERCISE_SEED = [
+  [1,"低強度暖身","準備活動","",3,"10","7","",""],
+  [2,"動態暖身","準備活動","",3,"10","7","",""],
+  [3,"壺鈴全身啟動","準備活動","壺鈴",3,"10","7","https://youtube.com/playlist?list=PLQT6JKZv_3fuwlcroHyW2fP1M60q5NN3d",""],
+  [4,"前抱式深蹲","基礎力量","槓鈴",4,"5","8","https://youtu.be/EFhS-YLXoQU",""],
+  [5,"前抱式深蹲(彈震)","爆發協調","槓鈴",4,"5","8","https://youtu.be/eDf49a4Vx5k",""],
+  [6,"背蹲舉","基礎力量","槓鈴",4,"5","8","https://youtu.be/pItYEKfizp0",""],
+  [7,"背蹲舉(彈震)","爆發協調","槓鈴",4,"5","8","https://youtu.be/aSYmSb4Y4eU",""],
+  [8,"羅馬尼亞硬舉","基礎力量","槓鈴",4,"8","7","https://youtu.be/jEy_czb3RKA",""],
+  [9,"相撲硬舉","基礎力量","槓鈴",4,"5","8","https://youtu.be/JAMwRCCe0oY",""],
+  [10,"傳統硬舉","基礎力量","槓鈴",4,"5","8","https://youtu.be/-4qRntuXBSc",""],
+  [11,"赤腳硬舉","基礎力量","槓鈴",4,"5","8","",""],
+  [12,"架上拉","最大力量","槓鈴",4,"3","9","https://youtu.be/fJdZJVAVSxY",""],
+  [13,"負重深蹲跳","爆發協調","槓鈴",4,"5","8","https://youtu.be/m5TDN8-p3kk",""],
+  [14,"啞鈴分腿蹲","基礎力量","啞鈴",3,"8","7","https://youtu.be/G0khSBEv_Ig",""],
+  [15,"後腳抬高蹲","基礎力量","啞鈴",3,"8","7","https://youtu.be/FXB81Cswxks",""],
+  [16,"單腿羅馬尼亞硬舉","基礎力量","啞鈴",3,"10","7","https://youtu.be/wKBIcKFBuMo",""],
+  [17,"相撲硬舉高拉","爆發協調","槓鈴",4,"5","8","https://youtu.be/fHHzTPqxqkU",""],
+  [18,"高翻","爆發協調","槓鈴",4,"3","8","https://youtu.be/ov2NbIa2n1g",""],
+  [19,"懸掛高翻","爆發協調","槓鈴",4,"3","8","https://youtu.be/YX5OmBcXjSs",""],
+  [20,"掛式高抓","爆發協調","槓鈴",4,"3","8","https://youtu.be/FEw2G6iqIFQ",""],
+  [21,"高翻接前蹲","爆發協調","槓鈴",4,"3","8","",""],
+  [22,"懸掛高翻接前蹲","爆發協調","槓鈴",4,"3","8","",""],
+  [23,"相撲硬舉高拉+高翻","爆發協調","槓鈴",4,"3","8","",""],
+  [24,"啞鈴高翻","爆發協調","啞鈴",3,"5","8","https://youtu.be/YfCMJeKHHb0",""],
+  [25,"單手啞鈴高翻","爆發協調","啞鈴",3,"5","8","https://youtu.be/YfCMJeKHHb0",""],
+  [26,"壺鈴擺盪","爆發協調","壺鈴",4,"10","7","https://youtu.be/YSxHifyI6s8",""],
+  [27,"壺鈴單手擺盪","爆發協調","壺鈴",4,"8","7","",""],
+  [28,"壺鈴高翻","爆發協調","壺鈴",4,"5","8","https://youtu.be/pFKEBR7NVDQ",""],
+  [29,"壺鈴高抓","爆發協調","壺鈴",4,"5","8","https://youtu.be/pyAGx6BVTHQ",""],
+  [30,"壺鈴單手高翻","爆發協調","壺鈴",3,"5","8","",""],
+  [31,"臥推","基礎力量","槓鈴",4,"8","7","https://youtu.be/4Y2ZdHCOXok",""],
+  [32,"啞鈴臥推","基礎力量","啞鈴",3,"10","7","https://youtu.be/VmB1G1K7v94",""],
+  [33,"啞鈴上斜臥推","基礎力量","啞鈴",3,"10","7","https://youtu.be/DbFgADa2PL8",""],
+  [34,"引體向上","基礎力量","自重",4,"8","7","https://youtu.be/eGo4IYlbE5g",""],
+  [35,"彈力帶輔助引體向上","基礎力量","彈力帶",3,"10","7","",""],
+  [36,"反握引體向上","基礎力量","自重",4,"8","7","",""],
+  [37,"滑輪下拉","基礎力量","滑輪機",3,"10","7","https://youtu.be/EUIri47Epcg",""],
+  [38,"TRX划船","基礎力量","TRX",3,"10","7","https://youtu.be/MaK7EfXHRJY",""],
+  [39,"啞鈴划船","基礎力量","啞鈴",3,"10","7","https://youtu.be/pYcpY20QaE8",""],
+  [40,"槓鈴划船","基礎力量","槓鈴",4,"8","7","https://youtu.be/G8l_8chR5BE",""],
+  [41,"肩推","基礎力量","槓鈴",4,"8","7","https://youtu.be/2yjwXTZQDDI",""],
+  [42,"啞鈴肩推","基礎力量","啞鈴",3,"10","7","https://youtu.be/M2rwvNhTOu0",""],
+  [43,"啞鈴側平舉","輔助項","啞鈴",3,"12","7","https://youtu.be/3VcKaXpzqRo",""],
+  [44,"啞鈴前平舉","輔助項","啞鈴",3,"12","7","",""],
+  [45,"彈力帶臉拉","輔助項","彈力帶",3,"15","7","https://youtu.be/rep-qVOkqgk",""],
+  [46,"啞鈴二頭彎舉","輔助項","啞鈴",3,"12","7","",""],
+  [47,"槓鈴二頭彎舉","輔助項","槓鈴",3,"10","7","",""],
+  [48,"三頭下壓","輔助項","滑輪機",3,"12","7","",""],
+  [49,"三頭臂屈伸","輔助項","自重",3,"10","7","",""],
+  [50,"背飛鳥","輔助項","啞鈴",3,"12","7","https://youtu.be/ttvAYE-UDgI",""],
+  [51,"單腿臀推","基礎力量","槓鈴",3,"10","7","https://youtu.be/mv97ANFsKD4",""],
+  [52,"臀推","基礎力量","槓鈴",4,"10","7","https://youtu.be/SEdqd1n0cvg",""],
+  [53,"腿推機","輔助項","器械",3,"12","7","",""],
+  [54,"腿彎舉","輔助項","器械",3,"12","7","",""],
+  [55,"腿伸展","輔助項","器械",3,"12","7","",""],
+  [56,"提踵","輔助項","自重",3,"15","7","",""],
+  [57,"啞鈴提踵","輔助項","啞鈴",3,"15","7","",""],
+  [58,"戰繩波浪","體能循環課表","戰繩",4,"20s","8","https://youtu.be/AHqVGMmSNvs",""],
+  [59,"戰繩交替波","體能循環課表","戰繩",4,"20s","8","",""],
+  [60,"戰繩旋轉","體能循環課表","戰繩",4,"20s","8","",""],
+  [61,"農夫走路","功能動作","啞鈴",4,"30m","7","https://youtu.be/Fkzk_RqlYig",""],
+  [62,"單手農夫走路","功能動作","啞鈴",3,"20m","7","",""],
+  [63,"行李箱走路","功能動作","啞鈴",3,"20m","7","",""],
+  [64,"爆發性伏地挺身","爆發協調","自重",4,"5","8","https://youtu.be/zDJTEzaMH7U",""],
+  [65,"伏地挺身","基礎力量","自重",3,"10","7","https://youtu.be/IODxDxX7oi4",""],
+  [66,"寬距伏地挺身","基礎力量","自重",3,"10","7","",""],
+  [67,"鑽石伏地挺身","輔助項","自重",3,"10","7","",""],
+  [68,"肘撐棒式","核心穩定","自重",3,"45s","7","https://youtu.be/pSHjTRCQxIw",""],
+  [69,"側棒式","核心穩定","自重",3,"30s","7","https://youtu.be/wqzrb67Dwf8",""],
+  [70,"RKC棒式","核心穩定","自重",3,"20s","8","https://youtu.be/yeHJNmJBEqs",""],
+  [71,"死蟲","核心穩定","自重",3,"8","7","https://youtu.be/YiZSEOjGTaQ",""],
+  [72,"鳥狗","核心穩定","自重",3,"10","7","https://youtu.be/wiFNA3sqjCA",""],
+  [73,"反向捲腹","核心穩定","自重",3,"12","7","",""],
+  [74,"懸掛抬腿","核心穩定","自重",3,"10","7","https://youtu.be/hdng3Nm1x_E",""],
+  [75,"俄羅斯扭轉","核心穩定","自重",3,"12","7","",""],
+  [76,"木砍","核心穩定","彈力帶",3,"12","7","https://youtu.be/mHPdGqxFjRI",""],
+  [77,"反向木砍","核心穩定","彈力帶",3,"12","7","",""],
+  [78,"Pallof Press","核心穩定","彈力帶",3,"12","7","https://youtu.be/AH_QZLm_0-s",""],
+  [79,"側向Pallof Press","核心穩定","彈力帶",3,"12","7","",""],
+  [80,"瑞士球棒式","核心穩定","瑞士球",3,"30s","7","",""],
+  [81,"瑞士球滾輪","核心穩定","瑞士球",3,"10","7","https://youtu.be/6Xvj-OVOziM",""],
+  [82,"直腿硬舉","基礎力量","槓鈴",3,"8","7","",""],
+  [83,"早安式","基礎力量","槓鈴",3,"10","7","https://youtu.be/YA-h3n9L4YU",""],
+  [84,"反向弓步蹲","功能動作","自重",3,"10","7","",""],
+  [85,"側弓步蹲","功能動作","自重",3,"10","7","https://youtu.be/gwWv7aPcD88",""],
+  [86,"交叉弓步蹲","功能動作","自重",3,"10","7","",""],
+  [87,"TRX分腿蹲","功能動作","TRX",3,"10","7","",""],
+  [88,"跨欄步","功能動作","自重",3,"10","7","",""],
+  [89,"側向蹲走","功能動作","彈力帶",3,"20步","7","https://youtu.be/MKj0_dR_8-g",""],
+  [90,"蚌殼式","功能動作","彈力帶",3,"15","7","https://youtu.be/5wq5-sELCRM",""],
+  [91,"臀中肌外展","功能動作","彈力帶",3,"15","7","",""],
+  [92,"彈力帶繞踝蹲","功能動作","彈力帶",3,"10","7","",""],
+  [93,"敏捷梯前跑","敏捷能力","敏捷梯",4,"2趟","7","https://youtu.be/Ges49FQXPZQ",""],
+  [94,"敏捷梯側跨步","敏捷能力","敏捷梯",4,"2趟","7","",""],
+  [95,"敏捷梯IckyShuf","敏捷能力","敏捷梯",4,"2趟","7","",""],
+  [96,"敏捷梯兩進兩出","敏捷能力","敏捷梯",4,"2趟","7","",""],
+  [97,"5-10-5折返跑","敏捷能力","自重",4,"3趟","8","https://youtu.be/a_Jd0CgG7Bo",""],
+  [98,"T字跑","敏捷能力","自重",4,"3趟","8","",""],
+  [99,"10m加速跑","敏捷能力","自重",4,"3趟","8","",""],
+  [100,"20m加速跑","敏捷能力","自重",4,"3趟","8","",""],
+  [101,"背向跑轉身加速","敏捷能力","自重",4,"3趟","8","https://youtu.be/mz8ixZhpuHI",""],
+  [102,"側向滑步衝刺","敏捷能力","自重",4,"3趟","8","",""],
+  [103,"反應啟動衝刺","敏捷能力","自重",4,"5趟","8","",""],
+  [104,"藥球胸推","藥球動作","藥球",4,"8","8","https://youtu.be/gRktMPGJlUg",""],
+  [105,"藥球旋轉擲牆","藥球動作","藥球",4,"8","8","https://youtu.be/m3zMWMDOD_A",""],
+  [106,"藥球側拋","藥球動作","藥球",4,"8","8","https://youtu.be/YX8TqAOqkh4",""],
+  [107,"藥球過頭擲牆","藥球動作","藥球",4,"8","8","",""],
+  [108,"藥球斜向拋","藥球動作","藥球",4,"8","8","",""],
+  [109,"藥球跳接","藥球動作","藥球",4,"8","8","",""],
+  [110,"藥球深蹲跳","藥球動作","藥球",4,"8","8","https://youtu.be/YxLSEiMNmtA",""],
+  [111,"藥球單腿收腹","藥球動作","藥球",3,"10","7","",""],
+  [112,"藥球背後過頭拋","藥球動作","藥球",4,"8","8","https://youtu.be/HM1A_KDYDnI",""],
+  [113,"藥球借力胸推","藥球動作","藥球",4,"8","8","",""],
+  [114,"垂直跳","爆發協調","自重",4,"5","8","https://youtu.be/SVKq7zk01lc",""],
+  [115,"寬跳","爆發協調","自重",4,"5","8","",""],
+  [116,"側跳","爆發協調","自重",4,"5","8","https://youtu.be/JpJ-RFxV6bo",""],
+  [117,"跨步跳","爆發協調","自重",4,"5","8","",""],
+  [118,"單腿垂直跳","爆發協調","自重",4,"5","8","",""],
+  [119,"單腿側跳","爆發協調","自重",4,"5","8","",""],
+  [120,"跳箱","爆發協調","跳箱",4,"5","8","https://youtu.be/52FSbCOqS9c",""],
+  [121,"深跳","爆發協調","跳箱",4,"5","8","https://youtu.be/4HJDHMFOaAI",""],
+  [122,"反向跳接深跳","爆發協調","跳箱",4,"5","8","",""],
+  [123,"踏步跳箱","爆發協調","跳箱",4,"5","8","",""],
+  [124,"側向跳箱","爆發協調","跳箱",4,"5","8","",""],
+  [125,"水袋深蹲","水袋系列","水袋",4,"8","7","https://youtu.be/gXqSHKr_Hew",""],
+  [126,"水袋前蹲","水袋系列","水袋",4,"8","7","",""],
+  [127,"水袋硬舉","水袋系列","水袋",4,"8","7","",""],
+  [128,"水袋肩推","水袋系列","水袋",3,"10","7","",""],
+  [129,"水袋划船","水袋系列","水袋",3,"10","7","",""],
+  [130,"水袋旋轉拋","水袋系列","水袋",4,"8","8","",""],
+  [131,"水袋農夫走路","水袋系列","水袋",3,"20m","7","",""],
+  [132,"水袋弓步蹲走","水袋系列","水袋",3,"10","7","",""],
+  [133,"壺鈴土耳其起立","壺鈴功能動作","壺鈴",3,"3","7","https://youtu.be/0bWRPC49-KI",""],
+  [134,"壺鈴風車式","壺鈴功能動作","壺鈴",3,"5","7","https://youtu.be/jg5WHPKB2-k",""],
+  [135,"壺鈴底朝上深蹲","壺鈴功能動作","壺鈴",3,"8","7","",""],
+  [136,"壺鈴借力推","壺鈴功能動作","壺鈴",4,"5","8","https://youtu.be/jg5WHPKB2-k",""],
+  [137,"壺鈴單手推舉","壺鈴功能動作","壺鈴",3,"8","7","",""],
+  [138,"壺鈴正手划船","壺鈴功能動作","壺鈴",3,"10","7","",""],
+  [139,"壺鈴鐵十字","壺鈴功能動作","壺鈴",3,"8","7","",""],
+  [140,"壺鈴雙側擺盪","壺鈴功能動作","壺鈴",4,"10","7","",""],
+  [141,"壺鈴側弓步蹲","壺鈴功能動作","壺鈴",3,"10","7","",""],
+  [142,"間歇跑400m×4","體能循環課表","自重",1,"4趟","8","","間歇時間2分鐘"],
+  [143,"間歇跑200m×8","體能循環課表","自重",1,"8趟","8","","間歇時間1分鐘"],
+  [144,"循環訓練A(深蹲+推+拉)","體能循環課表","混合",4,"10","7","",""],
+  [145,"高強度循環訓練","體能循環課表","混合",4,"20s","8","",""],
+  [146,"啞鈴全身循環","體能循環課表","啞鈴",4,"10","7","",""],
+  [147,"Tabata深蹲","體能循環課表","自重",8,"20s","8","","20秒休10秒"],
+  [148,"Tabata登山跑","體能循環課表","自重",8,"20s","8","","20秒休10秒"],
+  [149,"胸椎旋轉","活動度練習","自重",2,"10","6","https://youtu.be/p5oVNfNiNiA",""],
+  [150,"胸椎伸展(泡棉滾筒)","活動度練習","泡棉滾筒",2,"10","6","",""],
+  [151,"90-90髖關節","活動度練習","自重",2,"5","6","https://youtu.be/uU-y0fZ9fJ4",""],
+  [152,"踝關節活動度","活動度練習","自重",2,"10","6","https://youtu.be/JkVZMl6jL08",""],
+  [153,"肩關節環繞","活動度練習","自重",2,"10","6","",""],
+  [154,"貓牛式","活動度練習","自重",2,"10","6","",""],
+  [155,"蜥蜴式伸展","活動度練習","自重",2,"5","6","https://youtu.be/AyR2n3hmdEQ",""],
+  [156,"臀部活動度(消防栓)","活動度練習","自重",2,"12","6","",""],
+  [157,"膝關節繞環","活動度練習","自重",2,"10","6","",""],
+  [158,"單腿臀橋","功能動作","自重",3,"12","7","https://youtu.be/mv97ANFsKD4",""],
+  [159,"臀橋","功能動作","自重",3,"15","7","",""],
+  [160,"彈力帶深蹲走路","功能動作","彈力帶",3,"20步","7","",""],
+  [161,"側向跨步走路","功能動作","彈力帶",3,"20步","7","",""],
+  [162,"功能性深蹲","功能動作","自重",3,"10","7","",""],
+  [163,"分腿跳","爆發協調","自重",4,"5","8","",""],
+  [164,"側向跨跳","爆發協調","自重",4,"5","8","",""],
+  [165,"反應信號跑","敏捷能力","自重",4,"5趟","8","",""],
+  [166,"前後跳繩","體能循環課表","跳繩",3,"1min","7","",""],
+  [167,"交叉跳繩","體能循環課表","跳繩",3,"30s","7","",""],
+  [168,"單腳跳繩","體能循環課表","跳繩",3,"20s","8","",""],
+  [169,"雙搖跳繩","體能循環課表","跳繩",3,"20s","8","",""],
+  [170,"彈力帶肩推","功能動作","彈力帶",3,"12","7","",""],
+  [171,"彈力帶高翻模擬","爆發協調","彈力帶",4,"8","7","",""],
+  [172,"彈力帶蹲跳","爆發協調","彈力帶",4,"8","8","",""],
+  [173,"壺鈴雙手肩推","壺鈴功能動作","壺鈴",3,"10","7","",""],
+  [174,"地板臥推","基礎力量","槓鈴",4,"8","7","https://youtu.be/uUGDRwge4F8",""],
+  [175,"啞鈴地板臥推","基礎力量","啞鈴",3,"10","7","",""],
+  [176,"反握臥推","基礎力量","槓鈴",4,"8","7","",""],
+  [177,"寬握臥推","基礎力量","槓鈴",4,"8","7","",""],
+  [178,"低位滑輪划船","基礎力量","滑輪機",3,"12","7","",""],
+  [179,"單手啞鈴划船","基礎力量","啞鈴",3,"10","7","https://youtu.be/pYcpY20QaE8",""],
+  [180,"TRX胸推","功能動作","TRX",3,"12","7","",""],
+  [181,"TRX反式划船","功能動作","TRX",3,"12","7","",""],
+  [182,"TRX深蹲","功能動作","TRX",3,"12","7","",""],
+  [183,"TRX弓步蹲","功能動作","TRX",3,"10","7","",""],
+  [184,"TRX棒式","核心穩定","TRX",3,"30s","7","",""],
+  [185,"TRX側棒式","核心穩定","TRX",3,"30s","7","",""],
+  [186,"TRX臀推","功能動作","TRX",3,"12","7","",""],
+  [187,"TRX後腳抬高蹲","功能動作","TRX",3,"10","7","",""],
+  [188,"脛前肌勾腳訓練","輔助項","自重",3,"15","7","https://www.youtube.com/shorts/WKVBwoRJKfI",""]
+];
+
+window.seedExercises = async () => {
+  const btn = document.getElementById('seed-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '匯入中…'; }
+  try {
+    const batch = writeBatch(db);
+    EXERCISE_SEED.forEach(([id, name, category, equipment, defaultSets, defaultReps, defaultRPE, youtubeUrl, notes]) => {
+      const ref = doc(collection(db,'exercises'));
+      batch.set(ref, { name, category, equipment: equipment||'', defaultSets,
+        defaultReps: String(defaultReps), defaultRPE: parseFloat(defaultRPE)||7,
+        youtubeUrl: youtubeUrl||'', notes: notes||'', seedId: id });
+    });
+    await batch.commit();
+    alert(`✅ 成功匯入 ${EXERCISE_SEED.length} 筆動作！`);
+    await loadExercises();
+    renderLibrary();
+  } catch(e) {
+    alert('匯入失敗：'+e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '匯入動作庫'; }
+  }
+};
+
+// ══════════════════════════════════════════════════════════════════
+// Service Worker 註冊
+// ══════════════════════════════════════════════════════════════════
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/training/sw.js')
+      .catch(() => {}); // 本機開發不阻斷
+  });
+}
+
+// picker 搜尋 / 分類篩選
+document.addEventListener('input', e => {
+  if (e.target.id==='picker-search') renderExPicker(e.target.value);
+});
+document.addEventListener('change', e => {
+  if (e.target.id==='picker-cat') renderExPicker(document.getElementById('picker-search')?.value||'');
+});
+
+// 動作選擇器分類
+const pickerCats = ['','準備活動','基礎力量','爆發協調','核心穩定','功能動作','敏捷能力',
+  '藥球動作','最大力量','活動度練習','水袋系列','壺鈴功能動作','體能循環課表','輔助項'];
+document.getElementById('picker-cat').innerHTML =
+  pickerCats.map(c=>`<option value="${c}">${c||'全部類別'}</option>`).join('');
+
+</script>
+
+<style>
+/* ── Design tokens ───────────────────────────────────────────── */
+:root {
+  --bg:       #0F1117;
+  --bg2:      #1A1D2E;
+  --bg3:      #242740;
+  --border:   #2E3250;
+  --fg:       #E8EAF6;
+  --fg2:      #9BA3D4;
+  --accent:   #4F6EF7;
+  --accent2:  #7C3AED;
+  --success:  #22C55E;
+  --danger:   #EF4444;
+  --warn:     #F59E0B;
+  --radius:   10px;
+  color-scheme: dark;
+}
+/* ── Reset / Base ────────────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--fg);
+  font-family:'Noto Sans TC',system-ui,sans-serif;font-size:15px;line-height:1.6}
+a{color:var(--accent);text-decoration:none}
+input,select,textarea{background:var(--bg3);border:1px solid var(--border);border-radius:6px;
+  color:var(--fg);padding:6px 10px;font-size:14px;font-family:inherit;width:100%}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+button{cursor:pointer;font-family:inherit;border:none;border-radius:6px;padding:8px 16px;
+  font-size:14px;font-weight:600;transition:opacity .15s}
+button:hover{opacity:.85}
+.hidden{display:none!important}
+
+/* ── Topbar ──────────────────────────────────────────────────── */
+#topbar{position:sticky;top:0;z-index:100;background:var(--bg2);border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;padding:0 16px;height:52px}
+.logo{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;
+  -webkit-text-fill-color:transparent}
+#main-nav{display:flex;gap:4px}
+.nav-btn{background:transparent;color:var(--fg2);padding:6px 12px;border-radius:6px}
+.nav-btn.active{background:var(--accent);color:#fff}
+#btn-logout{background:transparent;color:var(--fg2);padding:6px 12px}
+
+/* ── Pages ───────────────────────────────────────────────────── */
+.page{padding:16px;max-width:800px;margin:0 auto;padding-bottom:80px}
+
+/* ── Login ───────────────────────────────────────────────────── */
+#page-login{display:flex;align-items:center;justify-content:center;min-height:100vh}
+.login-box{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:40px;width:min(360px,90vw);display:flex;flex-direction:column;gap:16px}
+.login-logo{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:22px;
+  text-align:center;background:linear-gradient(135deg,var(--accent),var(--accent2));
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.login-sub{text-align:center;color:var(--fg2);font-size:13px;margin-top:-8px}
+.login-label{font-size:13px;color:var(--fg2);margin-bottom:4px}
+.login-err{color:var(--danger);font-size:13px;text-align:center}
+
+/* ── Buttons ─────────────────────────────────────────────────── */
+.btn-primary{background:var(--accent);color:#fff}
+.btn-secondary{background:var(--bg3);color:var(--fg);border:1px solid var(--border)}
+.btn-sm{background:var(--bg3);color:var(--fg);border:1px solid var(--border);
+  padding:4px 10px;font-size:12px;border-radius:5px}
+.btn-danger{color:var(--danger)!important;border-color:var(--danger)!important}
+.btn-add-week,.btn-add-day,.btn-add-block,.btn-add-ex{background:transparent;
+  color:var(--accent);border:1px dashed var(--accent);width:100%;margin-top:8px;padding:8px}
+.btn-back{background:transparent;color:var(--fg2);padding:4px 0;margin-bottom:12px}
+
+/* ── Stats ───────────────────────────────────────────────────── */
+.stats-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}
+.stat-card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:16px;text-align:center}
+.stat-num{font-size:28px;font-weight:700;font-family:'Space Grotesk',sans-serif;color:var(--accent)}
+.stat-label{font-size:12px;color:var(--fg2)}
+.quick-actions{display:flex;gap:8px;margin-bottom:20px}
+
+/* ── Program cards ───────────────────────────────────────────── */
+.program-card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:14px 16px;margin-bottom:8px;cursor:pointer;transition:border-color .15s}
+.program-card:hover{border-color:var(--accent)}
+.program-title{font-weight:600;font-size:15px}
+.program-meta{font-size:12px;color:var(--fg2);margin-top:4px;display:flex;align-items:center;gap:8px}
+.program-row{display:flex;align-items:center;justify-content:space-between;
+  background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:12px 16px;margin-bottom:8px;cursor:pointer;transition:border-color .15s}
+.program-row:hover{border-color:var(--accent)}
+.program-row-right{display:flex;align-items:center;gap:8px}
+.badge-green{background:rgba(34,197,94,.15);color:var(--success);font-size:11px;
+  padding:2px 8px;border-radius:20px;font-weight:600}
+.badge-gray{background:var(--bg3);color:var(--fg2);font-size:11px;
+  padding:2px 8px;border-radius:20px}
+
+/* ── Toolbar ─────────────────────────────────────────────────── */
+.toolbar{display:flex;align-items:center;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.search-input{flex:1;min-width:140px}
+
+/* ── Exercise library grid ───────────────────────────────────── */
+.exercise-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.ex-card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:12px;display:flex;flex-direction:column;gap:6px}
+.ex-name{font-weight:600;font-size:14px}
+.ex-yt{font-size:12px;color:var(--accent)}
+.ex-actions{display:flex;gap:6px;margin-top:4px}
+.cat-chip{font-size:11px;padding:2px 8px;border-radius:20px;font-weight:600}
+.cat-warm{background:rgba(245,158,11,.15);color:#F59E0B}
+.cat-strength{background:rgba(239,68,68,.15);color:#EF4444}
+.cat-power{background:rgba(249,115,22,.15);color:#F97316}
+.cat-core{background:rgba(79,110,247,.15);color:var(--accent)}
+.cat-func{background:rgba(16,185,129,.15);color:#10B981}
+.cat-agile{background:rgba(236,72,153,.15);color:#EC4899}
+.cat-medicine{background:rgba(168,85,247,.15);color:#A855F7}
+.cat-max{background:rgba(239,68,68,.2);color:#DC2626}
+.cat-mobility{background:rgba(20,184,166,.15);color:#14B8A6}
+.cat-bag,.cat-kb,.cat-circuit,.cat-aux,.cat-other{background:var(--bg3);color:var(--fg2)}
+
+/* ── Program Editor ──────────────────────────────────────────── */
+.editor-header{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.title-input{font-size:18px;font-weight:600;flex:1;min-width:200px;
+  background:transparent;border:none;border-bottom:2px solid var(--border);border-radius:0;padding:4px 0}
+.title-input:focus{border-bottom-color:var(--accent)}
+.editor-actions{display:flex;gap:8px}
+.week-tabs,.day-tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto;padding-bottom:4px}
+.week-tab,.day-tab{background:var(--bg3);color:var(--fg2);border:1px solid var(--border);
+  padding:5px 14px;white-space:nowrap;flex-shrink:0}
+.week-tab.active,.day-tab.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.day-header{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.day-label-input{flex:1;font-size:13px}
+.block{background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  margin-bottom:12px;overflow:hidden}
+.block-header{display:flex;align-items:center;justify-content:space-between;
+  padding:8px 12px;background:var(--bg3);border-bottom:1px solid var(--border)}
+.block-label{font-weight:700;font-family:'Space Grotesk',sans-serif;font-size:15px;color:var(--accent)}
+.block-exercises{padding:8px 0}
+.ex-row{display:grid;grid-template-columns:32px 1fr auto;gap:4px;align-items:start;
+  padding:6px 12px;border-bottom:1px solid var(--border)}
+.ex-row:last-child{border-bottom:none}
+.ex-row-label{font-weight:700;color:var(--fg2);font-size:13px;padding-top:6px}
+.ex-row-name{font-weight:500;font-size:14px;padding-top:6px;display:flex;align-items:center;gap:6px}
+.yt-link{font-size:11px;color:var(--warn);flex-shrink:0}
+.ex-row-params{display:flex;align-items:center;gap:4px;grid-column:2;margin-top:4px}
+.param-input{width:44px;padding:3px 6px;font-size:12px;text-align:center}
+.param-input.wide{width:72px}
+.param-sep{font-size:12px;color:var(--fg2);white-space:nowrap}
+.ex-row-notes{grid-column:2;margin-top:2px}
+.notes-input{font-size:12px;color:var(--fg2);padding:2px 6px}
+.ex-remove{grid-row:1;grid-column:3;padding:4px 6px;margin-top:4px}
+.btn-add-ex{padding:6px;font-size:12px;border-radius:0;border-top:1px dashed var(--border);
+  border-left:none;border-right:none;border-bottom:none}
+
+/* ── Exercise picker (bottom sheet) ─────────────────────────── */
+#ex-picker{position:fixed;bottom:0;left:0;right:0;z-index:200;
+  background:var(--bg2);border-top:1px solid var(--border);border-radius:16px 16px 0 0;
+  max-height:75vh;display:flex;flex-direction:column}
+.picker-top{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.picker-top-row{display:flex;gap:8px;align-items:center}
+.picker-top-row input{flex:1}
+.picker-top-row select{flex:0 0 130px}
+#picker-list{overflow-y:auto;padding:8px 0;flex:1}
+.picker-item{display:flex;align-items:center;justify-content:space-between;
+  padding:10px 16px;cursor:pointer;border-bottom:1px solid var(--border)}
+.picker-item:hover{background:var(--bg3)}
+.picker-name{font-weight:500;font-size:14px}
+.picker-meta{display:flex;align-items:center;gap:6px}
+.has-yt{font-size:11px;color:var(--warn)}
+.picker-drag{width:32px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 4px}
+.btn-close-picker{background:transparent;color:var(--fg2);padding:6px 12px;font-size:13px}
+
+/* ── Client management ───────────────────────────────────────── */
+.client-row{display:flex;align-items:center;justify-content:space-between;
+  background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);
+  padding:12px 16px;margin-bottom:8px}
+.client-name{font-weight:600}
+.client-note{background:rgba(79,110,247,.1);border:1px solid rgba(79,110,247,.3);
+  border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;font-size:13px;
+  color:var(--fg2);line-height:1.6}
+.client-note code{background:var(--bg3);padding:1px 5px;border-radius:4px;color:var(--accent)}
+
+/* ── Client program view ─────────────────────────────────────── */
+.prog-view-title{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;
+  margin-bottom:12px}
+.client-block{margin-bottom:12px}
+.ex-row-client{display:flex;flex-direction:column;gap:2px;
+  padding:10px 12px;border-bottom:1px solid var(--border)}
+.ex-row-client:last-child{border-bottom:none}
+.ex-row-params-client{font-size:13px;color:var(--fg2)}
+.ex-notes-client{font-size:12px;color:var(--fg2);font-style:italic}
+.yt-link-client{color:var(--warn);font-size:12px;margin-left:6px;font-weight:600}
+.day-notes{background:var(--bg3);border-radius:6px;padding:8px 12px;
+  font-size:13px;color:var(--fg2);margin-bottom:12px}
+
+/* ── Modal ───────────────────────────────────────────────────── */
+#modal-exercise{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center}
+.modal-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.7)}
+.modal-box{position:relative;background:var(--bg2);border:1px solid var(--border);
+  border-radius:var(--radius);padding:24px;width:min(480px,92vw);max-height:90vh;overflow-y:auto;
+  display:flex;flex-direction:column;gap:12px}
+.modal-box h3{font-family:'Space Grotesk',sans-serif;font-size:18px;font-weight:700}
+.modal-box label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--fg2)}
+.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+
+/* ── Misc ────────────────────────────────────────────────────── */
+.loading{text-align:center;padding:40px;color:var(--fg2)}
+.muted{color:var(--fg2)}
+.small{font-size:12px}
+.err{color:var(--danger)}
+.section-title{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;
+  margin-bottom:12px;color:var(--fg2)}
+
+@media(max-width:480px){
+  .stats-row{grid-template-columns:repeat(3,1fr)}
+  .stat-num{font-size:22px}
+  .editor-header{flex-direction:column;align-items:stretch}
+  .editor-actions{justify-content:flex-end}
+  .exercise-grid{grid-template-columns:1fr}
+  .ex-row{grid-template-columns:28px 1fr 32px}
+}
+</style>
+</head>
+<body>
+
+<!-- Topbar -->
+<header id="topbar" class="hidden">
+  <div class="logo">CoachRitter</div>
+  <nav id="main-nav"></nav>
+  <button id="btn-logout">登出</button>
+</header>
+
+<!-- 登入頁 -->
+<div id="page-login">
+  <div class="login-box">
+    <div class="login-logo">CoachRitter</div>
+    <div class="login-sub">訓練課表系統</div>
+    <div>
+      <div class="login-label">Email</div>
+      <input id="login-email" type="email" autocomplete="email" placeholder="your@email.com">
+    </div>
+    <div>
+      <div class="login-label">密碼</div>
+      <input id="login-pass" type="password" autocomplete="current-password" placeholder="••••••••">
+    </div>
+    <button id="btn-login" class="btn-primary">登入</button>
+    <div id="login-error" class="login-err"></div>
+  </div>
+</div>
+
+<!-- 首頁 -->
+<div id="page-home" class="page hidden">
+  <div id="home-content"></div>
+</div>
+
+<!-- 動作資料庫 -->
+<div id="page-library" class="page hidden">
+  <div id="library-content"></div>
+</div>
+
+<!-- 課表管理 -->
+<div id="page-programs" class="page hidden">
+  <div id="programs-content"></div>
+</div>
+
+<!-- 課表編輯器 -->
+<div id="page-editor" class="page hidden">
+  <div id="editor-content"></div>
+</div>
+
+<!-- 客戶帳號管理 -->
+<div id="page-client" class="page hidden">
+  <div id="client-content"></div>
+</div>
+
+<!-- 客戶端：看課表 -->
+<div id="page-view" class="page hidden">
+  <div id="view-content"></div>
+</div>
+
+<!-- Modal：動作新增/編輯、指派課表 -->
+<div id="modal-exercise" class="hidden"></div>
+
+<!-- 動作選擇器（底部滑出） -->
+<div id="ex-picker" class="hidden">
+  <div class="picker-top">
+    <div class="picker-drag"></div>
+    <div class="picker-top-row">
+      <input id="picker-search" placeholder="搜尋動作…">
+      <select id="picker-cat"></select>
+      <button class="btn-close-picker" onclick="closeExPicker()">✕</button>
+    </div>
+  </div>
+  <div id="picker-list"></div>
+</div>
+
+</body>
+</html>
