@@ -17,8 +17,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
          createUserWithEmailAndPassword }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { getFirestore, collection, doc, getDocs, getDoc, addDoc, updateDoc, deleteDoc,
-         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch }
+import { getFirestore, collection, doc, getDocs, getDoc, addDoc, setDoc, updateDoc, deleteDoc,
+         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch, limit }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // ── Firebase config（待填入） ──────────────────────────────────────
@@ -49,6 +49,7 @@ const PAGES = {
   editor:   document.getElementById('page-editor'),
   client:   document.getElementById('page-client'),
   view:     document.getElementById('page-view'),
+  feedback: document.getElementById('page-feedback'),
 };
 
 function showPage(name) {
@@ -111,7 +112,8 @@ function renderNav() {
       <button class="nav-btn active" data-page="home">首頁</button>
       <button class="nav-btn" data-page="library">動作庫</button>
       <button class="nav-btn" data-page="programs">課表管理</button>
-      <button class="nav-btn" data-page="client">客戶帳號</button>`;
+      <button class="nav-btn" data-page="client">客戶帳號</button>
+      <button class="nav-btn nav-btn-feedback" data-page="feedback">回饋 <span id="nav-unread-badge" class="unread-badge hidden">0</span></button>`;
   } else {
     nav.innerHTML = `<button class="nav-btn active" data-page="view">我的課表</button>`;
   }
@@ -125,9 +127,48 @@ function renderNav() {
       if (page === 'programs') renderPrograms();
       if (page === 'client') renderClientMgmt();
       if (page === 'home') renderHome();
+      if (page === 'feedback') renderFeedbackPage();
     });
   });
   document.getElementById('topbar').classList.remove('hidden');
+  if (userRole === 'admin') startUnreadListener();
+}
+
+// ── 未讀回饋監聽（教練端）────────────────────────────────────────────
+let unreadUnsub = null;
+function startUnreadListener() {
+  if (unreadUnsub) return;
+  const q = query(collection(db,'feedback'), where('read','==',false));
+  unreadUnsub = onSnapshot(q, snap => {
+    const count = snap.size;
+    const badge = document.getElementById('nav-unread-badge');
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = count > 99 ? '99+' : count;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+    // 更新課表管理頁的 per-program badge
+    updateProgramFeedbackBadges(snap.docs.map(d => d.data()));
+  });
+}
+
+let programUnreadCounts = {};
+function updateProgramFeedbackBadges(docs) {
+  programUnreadCounts = {};
+  docs.forEach(d => {
+    if (d.programId) {
+      programUnreadCounts[d.programId] = (programUnreadCounts[d.programId]||0)+1;
+    }
+  });
+  // 更新已渲染的 badge
+  document.querySelectorAll('.prog-fb-badge').forEach(el => {
+    const id = el.dataset.pid;
+    const c = programUnreadCounts[id]||0;
+    if (c > 0) { el.textContent = c; el.classList.remove('hidden'); }
+    else { el.classList.add('hidden'); }
+  });
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -340,6 +381,7 @@ async function renderPrograms() {
           <div class="program-row-right">
             ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
             <button class="btn-sm btn-danger" onclick="event.stopPropagation();deleteProgram('${p.id}','${esc(p.title||'此課表')}')">刪除</button>
+            <button class="btn-sm btn-fb" onclick="event.stopPropagation();viewProgramFeedback('${p.id}','${esc(p.title||'此課表')}')">回饋 <span class="prog-fb-badge hidden" data-pid="${p.id}">0</span></button>
           </div>
         </div>
         <div class="program-preview">${preview}</div>
@@ -363,6 +405,112 @@ window.deleteProgram = async (id, title) => {
   } catch(e) {
     alert('刪除失敗：' + e.message);
   }
+};
+
+// ══════════════════════════════════════════════════════════════════
+// 教練端：回饋總覽頁
+// ══════════════════════════════════════════════════════════════════
+async function renderFeedbackPage() {
+  showPage('feedback');
+  const el = document.getElementById('feedback-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  try {
+    const snap = await getDocs(query(collection(db,'feedback'), orderBy('createdAt','desc')));
+    const items = snap.docs.map(d=>({id:d.id,...d.data()}));
+    if (!items.length) {
+      el.innerHTML = `<p class="muted" style="text-align:center;margin-top:2rem">尚無任何回饋</p>`;
+      return;
+    }
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 class="section-title" style="margin:0">所有回饋</h3>
+        <button class="btn-secondary btn-sm" onclick="markAllFeedbackRead()">全部標為已讀</button>
+      </div>
+      <div id="feedback-list">
+        ${items.map(f => renderFeedbackItem(f)).join('')}
+      </div>`;
+  } catch(e) {
+    el.innerHTML = `<p class="err">載入失敗：${e.message}</p>`;
+  }
+}
+
+function renderFeedbackItem(f) {
+  const date = f.createdAt?.toDate ? f.createdAt.toDate().toLocaleDateString('zh-TW',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
+  const locationStr = f.type==='program' ? '整張課表'
+    : f.type==='day' ? `W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`
+    : `W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1} ${f.blockLabel||''}${f.exerciseLabel||''}`;
+  const metrics = [];
+  if (f.weight) metrics.push(`重量: ${f.weight}kg`);
+  if (f.rpe) metrics.push(`RPE: ${f.rpe}`);
+  return `
+    <div class="fb-item${f.read?'':' fb-unread'}" data-fbid="${f.id}">
+      <div class="fb-item-header">
+        <span class="fb-client">${esc(f.clientName||'客戶')}</span>
+        <span class="fb-prog">${esc(f.programTitle||'')}</span>
+        <span class="fb-loc">${locationStr}</span>
+        ${f.read?'':'<span class="fb-new-dot">NEW</span>'}
+        <span class="fb-time">${date}</span>
+      </div>
+      ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
+      ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
+      ${!f.read ? `<button class="btn-sm btn-read" onclick="markFeedbackRead('${f.id}',this)">標為已讀</button>` : ''}
+    </div>`;
+}
+
+window.markFeedbackRead = async (id, btn) => {
+  try {
+    await updateDoc(doc(db,'feedback',id), {read: true});
+    const item = document.querySelector(`.fb-item[data-fbid="${id}"]`);
+    if (item) {
+      item.classList.remove('fb-unread');
+      item.querySelector('.fb-new-dot')?.remove();
+      btn?.remove();
+    }
+  } catch(e) { alert('操作失敗：'+e.message); }
+};
+
+window.markAllFeedbackRead = async () => {
+  const unreadSnap = await getDocs(query(collection(db,'feedback'), where('read','==',false)));
+  const batch = writeBatch(db);
+  unreadSnap.docs.forEach(d => batch.update(d.ref, {read: true}));
+  await batch.commit();
+  renderFeedbackPage();
+};
+
+window.viewProgramFeedback = async (programId, title) => {
+  showPage('feedback');
+  // 更新 nav active 狀態
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  document.querySelector('.nav-btn-feedback')?.classList.add('active');
+  const el = document.getElementById('feedback-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  try {
+    const snap = await getDocs(query(collection(db,'feedback'),
+      where('programId','==',programId), orderBy('createdAt','desc')));
+    const items = snap.docs.map(d=>({id:d.id,...d.data()}));
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
+        <button class="btn-back" onclick="renderFeedbackPage()">← 全部回饋</button>
+        <h3 class="section-title" style="margin:0;flex:1">${esc(title)}</h3>
+        ${items.some(f=>!f.read) ? `<button class="btn-secondary btn-sm" onclick="markAllProgramFeedbackRead('${programId}')">全標已讀</button>` : ''}
+      </div>
+      ${items.length ? items.map(f=>renderFeedbackItem(f)).join('') : '<p class="muted">尚無回饋</p>'}`;
+  } catch(e) {
+    el.innerHTML = `<p class="err">載入失敗：${e.message}</p>`;
+  }
+};
+
+window.markAllProgramFeedbackRead = async (programId) => {
+  const snap = await getDocs(query(collection(db,'feedback'),
+    where('programId','==',programId), where('read','==',false)));
+  const batch = writeBatch(db);
+  snap.docs.forEach(d => batch.update(d.ref, {read: true}));
+  await batch.commit();
+  document.querySelectorAll(`.fb-item.fb-unread`).forEach(el => {
+    el.classList.remove('fb-unread');
+    el.querySelector('.fb-new-dot')?.remove();
+    el.querySelector('.btn-read')?.remove();
+  });
 };
 
 // ══════════════════════════════════════════════════════════════════
@@ -873,6 +1021,9 @@ function renderClientProgramView(p) {
     el.innerHTML = `
       <button class="btn-back" onclick="renderClientView()">← 返回</button>
       <h2 class="prog-view-title">${esc(p.title||'')}</h2>
+      <div style="text-align:right;margin-bottom:8px">
+        <button class="btn-fb-trigger" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',null,null,null,null,'program','整張課表')">💬 課表回饋</button>
+      </div>
       <div class="week-tabs">
         ${weeks.map((w,i)=>`<button class="week-tab${i===curW?' active':''}" onclick="cw=${i};cd=0;render()"}>W${w.weekNum||i+1}</button>`).join('')}
       </div>
@@ -880,6 +1031,9 @@ function renderClientProgramView(p) {
         ${days.map((d,i)=>`<button class="day-tab${i===curD?' active':''}" onclick="cd=${i};render()">D${d.dayNum||i+1}</button>`).join('')}
       </div>
       ${day?.notes ? `<div class="day-notes">${esc(day.notes)}</div>` : ''}
+      <div style="text-align:right;margin:4px 0 8px">
+        <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},null,null,'day','W${(week?.weekNum||curW+1)} D${(day?.dayNum||curD+1)}')">💬 本日回饋</button>
+      </div>
       ${blocks.map((b,bIdx)=>`
         <div class="block client-block">
           <div class="block-header"><span class="block-label">${esc(b.blockLabel||String.fromCharCode(65+bIdx))}區</span></div>
@@ -894,6 +1048,9 @@ function renderClientProgramView(p) {
                 ${ex.sets||''}組 × ${esc(ex.reps||'')} ${ex.rpe?`RPE ${ex.rpe}`:''}
               </div>
               ${ex.notes ? `<div class="ex-notes-client">${esc(ex.notes)}</div>` : ''}
+              <div style="text-align:right;margin-top:4px">
+                <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},${bIdx},${eIdx},'exercise','${String.fromCharCode(65+bIdx)+(eIdx+1)} ${esc(ex.name)}')">📝 記錄</button>
+              </div>
             </div>`).join('')}
         </div>`).join('')}`;
   }
@@ -903,6 +1060,76 @@ function renderClientProgramView(p) {
   window.render = () => { curW = window.cw; curD = window.cd; renderCurrent(); };
   renderCurrent();
 }
+
+// ── 客戶端：回饋 Modal ────────────────────────────────────────────
+let _fbCtx = {};
+window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, exerciseIdx, type, locationLabel) => {
+  _fbCtx = { programId, programTitle, weekIdx, dayIdx, blockIdx, exerciseIdx, type, locationLabel };
+  document.getElementById('fb-modal-title').textContent = `${locationLabel} 回饋`;
+  document.getElementById('fb-modal-weight').value = '';
+  document.getElementById('fb-modal-rpe').value = '';
+  document.getElementById('fb-modal-content').value = '';
+  document.getElementById('fb-modal-err').textContent = '';
+  // 只有動作級別才顯示重量/RPE
+  const isExercise = type === 'exercise';
+  document.getElementById('fb-modal-metrics').style.display = isExercise ? '' : 'none';
+  document.getElementById('fb-modal').classList.remove('hidden');
+};
+
+window.closeFeedbackModal = () => {
+  document.getElementById('fb-modal').classList.add('hidden');
+};
+
+window.submitFeedback = async () => {
+  const content = document.getElementById('fb-modal-content').value.trim();
+  const weight = document.getElementById('fb-modal-weight').value.trim();
+  const rpe = document.getElementById('fb-modal-rpe').value.trim();
+  const errEl = document.getElementById('fb-modal-err');
+  if (!content && !weight && !rpe) {
+    errEl.textContent = '請填寫至少一項內容';
+    return;
+  }
+  const btn = document.getElementById('fb-submit-btn');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    const user = currentUser;
+    // 取得客戶名稱
+    let clientName = user.email;
+    try {
+      const snap = await getDoc(doc(db,'clients',user.uid));
+      if (snap.exists()) clientName = snap.data().name || user.email;
+    } catch(_) {}
+    const payload = {
+      clientId: user.uid,
+      clientName,
+      programId: _fbCtx.programId,
+      programTitle: _fbCtx.programTitle,
+      weekIdx: _fbCtx.weekIdx,
+      dayIdx: _fbCtx.dayIdx,
+      blockIdx: _fbCtx.blockIdx,
+      exerciseIdx: _fbCtx.exerciseIdx,
+      type: _fbCtx.type,
+      locationLabel: _fbCtx.locationLabel,
+      content: content || null,
+      weight: weight ? Number(weight) : null,
+      rpe: rpe ? Number(rpe) : null,
+      createdAt: serverTimestamp(),
+      read: false,
+    };
+    await addDoc(collection(db,'feedback'), payload);
+    closeFeedbackModal();
+    // 顯示成功提示
+    const toast = document.getElementById('fb-toast');
+    toast.classList.remove('hidden');
+    setTimeout(()=>toast.classList.add('hidden'), 2500);
+  } catch(e) {
+    errEl.textContent = '送出失敗：' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '送出';
+  }
+};
 
 // ── 工具函數 ──────────────────────────────────────────────────────
 function esc(s) {
@@ -1383,6 +1610,57 @@ button:hover{opacity:.85}
 .form-group{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}
 .form-group label{font-size:13px;font-weight:600;color:var(--fg2)}
 
+/* ── Unread badge ────────────────────────────────────────────── */
+.unread-badge{display:inline-flex;align-items:center;justify-content:center;
+  min-width:16px;height:16px;padding:0 4px;background:#e53;color:#fff;
+  border-radius:8px;font-size:10px;font-weight:700;margin-left:4px;vertical-align:middle}
+.prog-fb-badge{display:inline-flex;align-items:center;justify-content:center;
+  min-width:16px;height:16px;padding:0 4px;background:#e53;color:#fff;
+  border-radius:8px;font-size:10px;font-weight:700;margin-left:4px;vertical-align:middle}
+
+/* ── Feedback page ───────────────────────────────────────────── */
+.btn-fb{background:transparent;border:1px solid var(--fg3);color:var(--fg2);padding:3px 8px;
+  border-radius:5px;font-size:12px;cursor:pointer}
+.btn-fb:hover{border-color:var(--accent);color:var(--accent)}
+.fb-item{background:var(--card-bg);border:1px solid var(--border);border-radius:10px;
+  padding:12px;margin-bottom:10px;transition:border-color .2s}
+.fb-item.fb-unread{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--card-bg))}
+.fb-item-header{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px}
+.fb-client{font-weight:700;color:var(--fg)}
+.fb-prog{color:var(--fg2);font-size:13px}
+.fb-loc{background:var(--border);color:var(--fg2);padding:1px 7px;border-radius:4px;font-size:12px}
+.fb-new-dot{background:#e53;color:#fff;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700}
+.fb-time{color:var(--fg3);font-size:12px;margin-left:auto}
+.fb-metrics{font-size:13px;color:var(--accent);margin-bottom:4px;font-weight:600}
+.fb-content{font-size:14px;color:var(--fg);line-height:1.5}
+.btn-read{background:transparent;border:1px solid var(--fg3);color:var(--fg3);padding:2px 8px;
+  border-radius:5px;font-size:12px;cursor:pointer;margin-top:6px}
+.btn-read:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ── Feedback modal (client) ─────────────────────────────────── */
+#fb-modal{position:fixed;inset:0;z-index:300;display:flex;align-items:flex-end;
+  background:rgba(0,0,0,.55);backdrop-filter:blur(2px)}
+#fb-modal-panel{width:100%;max-width:520px;margin:0 auto;background:var(--card-bg);
+  border-radius:16px 16px 0 0;padding:20px;border:1px solid var(--border)}
+#fb-modal-panel h4{margin:0 0 14px;font-size:16px;font-weight:700}
+.fb-modal-row{margin-bottom:12px}
+.fb-modal-row label{font-size:12px;font-weight:600;color:var(--fg2);display:block;margin-bottom:4px}
+.fb-modal-row input,.fb-modal-row textarea{width:100%;background:var(--bg2);border:1px solid var(--border);
+  color:var(--fg);border-radius:8px;padding:8px 10px;font-size:14px;box-sizing:border-box}
+.fb-modal-row textarea{height:80px;resize:vertical;font-family:inherit}
+.fb-modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+.fb-err{color:var(--warn);font-size:12px;min-height:16px;margin-bottom:4px}
+
+/* ── Feedback trigger button (client) ───────────────────────── */
+.btn-fb-trigger{background:transparent;border:1px solid var(--fg3);color:var(--fg2);
+  padding:3px 10px;border-radius:6px;font-size:12px;cursor:pointer}
+.btn-fb-trigger:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ── Toast ───────────────────────────────────────────────────── */
+#fb-toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
+  background:var(--accent);color:#fff;padding:8px 20px;border-radius:20px;
+  font-size:14px;font-weight:600;z-index:400;white-space:nowrap;pointer-events:none}
+
 /* ── Client program view ─────────────────────────────────────── */
 .prog-view-title{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;
   margin-bottom:12px}
@@ -1492,6 +1770,42 @@ button:hover{opacity:.85}
 <div id="page-view" class="page hidden">
   <div id="view-content"></div>
 </div>
+
+<!-- 教練端：回饋總覽 -->
+<div id="page-feedback" class="page hidden">
+  <div id="feedback-content"></div>
+</div>
+
+<!-- 客戶端：回饋 Modal -->
+<div id="fb-modal" class="hidden" onclick="if(event.target===this)closeFeedbackModal()">
+  <div id="fb-modal-panel">
+    <h4 id="fb-modal-title">回饋</h4>
+    <div id="fb-modal-metrics">
+      <div class="fb-modal-row" style="display:flex;gap:10px">
+        <div style="flex:1">
+          <label>重量（kg）</label>
+          <input type="number" id="fb-modal-weight" placeholder="例：80" min="0" step="0.5">
+        </div>
+        <div style="flex:1">
+          <label>RPE（1–10）</label>
+          <input type="number" id="fb-modal-rpe" placeholder="例：8" min="1" max="10" step="0.5">
+        </div>
+      </div>
+    </div>
+    <div class="fb-modal-row">
+      <label>文字回饋（選填）</label>
+      <textarea id="fb-modal-content" placeholder="操作感覺、調整建議…"></textarea>
+    </div>
+    <div class="fb-err" id="fb-modal-err"></div>
+    <div class="fb-modal-actions">
+      <button class="btn-secondary" onclick="closeFeedbackModal()">取消</button>
+      <button class="btn-primary" id="fb-submit-btn" onclick="submitFeedback()">送出</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast 提示 -->
+<div id="fb-toast" class="hidden">✅ 回饋已送出</div>
 
 <!-- Modal：動作新增/編輯、指派課表 -->
 <div id="modal-exercise" class="hidden"></div>
