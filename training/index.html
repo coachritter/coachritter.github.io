@@ -1090,7 +1090,7 @@ window.doAssign = async (clientId, programId) => {
 // ══════════════════════════════════════════════════════════════════
 // 客戶端：看課表
 // ══════════════════════════════════════════════════════════════════
-async function renderClientView() {
+window.renderClientView = async function renderClientView() {
   const el = document.getElementById('view-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
   const uid = currentUser.uid;
@@ -1109,7 +1109,7 @@ async function renderClientView() {
         <div class="program-title">${esc(p.title||'(未命名)')}</div>
         <div class="program-meta muted">${p.weeks?.length||0}週</div>
       </div>`).join('')}`;
-}
+};
 
 window.openClientProgram = async (id) => {
   const snap = await getDoc(doc(db,'programs',id));
@@ -1309,17 +1309,21 @@ async function renderProgressCharts(containerId) {
   container.innerHTML = '<div class="loading">載入進度資料…</div>';
 
   try {
-    // 查詢該客戶所有 exercise 類型的回饋，有 weight 的
+    // 查詢該客戶所有 exercise 類型的回饋（不用 orderBy 避免需要 composite index）
     const q = query(
       collection(db, 'feedback'),
       where('clientId', '==', user.uid),
       where('type', '==', 'exercise'),
-      orderBy('createdAt', 'asc'),
       limit(200)
     );
     const snap = await getDocs(q);
     const records = snap.docs.map(d => ({ id: d.id, ...d.data() }))
-      .filter(r => r.weight && r.weight > 0 && r.locationLabel && r.createdAt);
+      .filter(r => r.weight && r.weight > 0 && r.locationLabel && r.createdAt)
+      .sort((a, b) => {
+        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        return ta - tb;
+      });
 
     if (records.length === 0) {
       container.innerHTML = '<p class="muted" style="text-align:center;padding:24px">尚無訓練記錄（需先記錄重量才會出現圖表）</p>';
@@ -1418,6 +1422,7 @@ async function loadPrevRecord(programId, weekIdx, dayIdx, blockIdx, exerciseIdx)
   const user = currentUser;
   if (!user || weekIdx === null) return;
   try {
+    // 避免 composite index：只用 equality filters，前端自己取最新
     const q = query(
       collection(db, 'feedback'),
       where('clientId', '==', user.uid),
@@ -1425,12 +1430,17 @@ async function loadPrevRecord(programId, weekIdx, dayIdx, blockIdx, exerciseIdx)
       where('type', '==', 'exercise'),
       where('blockIdx', '==', blockIdx),
       where('exerciseIdx', '==', exerciseIdx),
-      orderBy('createdAt', 'desc'),
-      limit(1)
+      limit(20)
     );
     const snap = await getDocs(q);
     if (!snap.empty) {
-      const prev = snap.docs[0].data();
+      // 前端排序取最新
+      const sorted = snap.docs.map(d=>d.data()).sort((a,b)=>{
+        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        return tb - ta;
+      });
+      const prev = sorted[0];
       const parts = [];
       if (prev.weight) parts.push(`${prev.weight}kg`);
       if (prev.rpe) parts.push(`RPE ${prev.rpe}`);
