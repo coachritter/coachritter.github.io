@@ -1148,21 +1148,22 @@ function renderClientProgramView(p) {
       ${blocks.map((b,bIdx)=>`
         <div class="block client-block">
           <div class="block-header"><span class="block-label">${esc(b.blockLabel||String.fromCharCode(65+bIdx))}區</span></div>
-          ${(b.exercises||[]).map((ex,eIdx)=>`
+          ${(b.exercises||[]).map((ex,eIdx)=>{
+            const idx = String.fromCharCode(65+bIdx)+(eIdx+1);
+            const rpeStr = ex.rpe ? ` ／ RPE ${ex.rpe}` : '';
+            return `
             <div class="ex-row-client">
-              <div class="ex-row-label">${String.fromCharCode(65+bIdx)+(eIdx+1)}</div>
-              <div class="ex-row-name">
-                ${esc(ex.name)}
+              <div class="ex-client-top">
+                <span class="ex-client-idx">${idx}</span>
+                <span class="ex-client-name">${esc(ex.name)}</span>
                 ${ex.youtubeUrl ? `<a href="${esc(ex.youtubeUrl)}" target="_blank" class="yt-link-client">▶ 影片</a>` : ''}
               </div>
-              <div class="ex-row-params-client">
-                ${ex.sets||''}組 × ${esc(ex.reps||'')} ${ex.rpe?`RPE ${ex.rpe}`:''}
-              </div>
+              <div class="ex-row-params-client">${ex.sets||''}組 × ${esc(ex.reps||'')}${rpeStr}</div>
               ${ex.notes ? `<div class="ex-notes-client">${esc(ex.notes)}</div>` : ''}
-              <div style="text-align:right;margin-top:4px">
-                <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},${bIdx},${eIdx},'exercise','${String.fromCharCode(65+bIdx)+(eIdx+1)} ${esc(ex.name)}')">📝 記錄</button>
+              <div class="ex-client-record">
+                <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},${bIdx},${eIdx},'exercise','${idx} ${esc(ex.name)}')">📝 記錄</button>
               </div>
-            </div>`).join('')}
+            </div>`;}).join('')}
         </div>`).join('')}`;
   }
 
@@ -2014,13 +2015,36 @@ button:hover{opacity:.85}
 /* ── Client program view ─────────────────────────────────────── */
 .prog-view-title{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;
   margin-bottom:12px}
-.client-block{margin-bottom:12px}
-.ex-row-client{display:flex;flex-direction:column;gap:2px;
-  padding:10px 12px;border-bottom:1px solid var(--border)}
+/* 客戶端 block：左側色條取代低對比背景 */
+.client-block{margin-bottom:16px;border-radius:var(--radius);overflow:hidden;
+  border:1px solid var(--border)}
+.client-block .block-header{
+  background:transparent;
+  border-bottom:1px solid var(--border);
+  border-left:4px solid var(--accent);
+  padding:10px 14px}
+.client-block .block-label{
+  font-size:16px;letter-spacing:.03em;color:var(--fg)}
+/* 動作卡片 */
+.ex-row-client{display:flex;flex-direction:column;gap:4px;
+  padding:12px 14px;border-bottom:1px solid var(--border);
+  background:var(--bg1)}
 .ex-row-client:last-child{border-bottom:none}
-.ex-row-params-client{font-size:13px;color:var(--fg2)}
-.ex-notes-client{font-size:12px;color:var(--fg2);font-style:italic}
-.yt-link-client{color:var(--warn);font-size:12px;margin-left:6px;font-weight:600}
+.ex-row-client:nth-child(even){background:var(--bg2)}
+/* 編號 + 動作名稱同行 */
+.ex-client-top{display:flex;align-items:baseline;gap:8px}
+.ex-client-idx{font-family:'Space Grotesk',sans-serif;font-size:11px;font-weight:700;
+  color:#fff;background:var(--accent);border-radius:4px;
+  padding:1px 6px;flex-shrink:0;letter-spacing:.03em}
+.ex-client-name{font-weight:700;font-size:15px;color:var(--fg);line-height:1.3}
+.ex-row-params-client{font-size:14px;color:var(--fg);font-weight:600;padding-left:2px}
+.ex-notes-client{font-size:12px;color:var(--fg2);font-style:italic;
+  border-left:2px solid var(--border);padding-left:8px;margin-top:2px}
+.yt-link-client{display:inline-flex;align-items:center;gap:3px;
+  color:var(--warn);font-size:12px;font-weight:700;
+  background:rgba(245,158,11,.12);border-radius:4px;padding:1px 7px;
+  text-decoration:none;flex-shrink:0}
+.ex-client-record{display:flex;justify-content:flex-end;margin-top:4px}
 .day-notes{background:var(--bg3);border-radius:6px;padding:8px 12px;
   font-size:13px;color:var(--fg2);margin-bottom:12px}
 
