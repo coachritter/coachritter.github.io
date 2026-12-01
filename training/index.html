@@ -1156,7 +1156,7 @@ function renderClientProgramView(p) {
               <div class="ex-client-top">
                 <span class="ex-client-idx">${idx}</span>
                 <span class="ex-client-name">${esc(ex.name)}</span>
-                ${ex.youtubeUrl ? `<a href="${esc(ex.youtubeUrl)}" target="_blank" class="yt-link-client">▶ 影片</a>` : ''}
+                ${ex.youtubeUrl ? `<button class="yt-link-client" onclick="openYT('${esc(ex.youtubeUrl)}','${esc(ex.name)}')">▶ 影片</button>` : ''}
               </div>
               <div class="ex-row-params-client">${ex.sets||''}組 × ${esc(ex.reps||'')}${rpeStr}</div>
               ${ex.notes ? `<div class="ex-notes-client">${esc(ex.notes)}</div>` : ''}
@@ -1172,6 +1172,43 @@ function renderClientProgramView(p) {
   window.render = () => { curW = window.cw; curD = window.cd; renderCurrent(); };
   renderCurrent();
 }
+
+// ── YouTube Bottom Sheet ──────────────────────────────────────
+function ytEmbedUrl(url) {
+  // 把各種 YT 格式轉成 embed URL
+  try {
+    const u = new URL(url);
+    let vid = '';
+    if (u.hostname.includes('youtu.be')) {
+      vid = u.pathname.slice(1);
+    } else {
+      vid = u.searchParams.get('v') || '';
+    }
+    if (!vid) return url; // fallback
+    const t = u.searchParams.get('t') || '';
+    return `https://www.youtube.com/embed/${vid}?autoplay=1${t?'&start='+t:''}`;
+  } catch(_) { return url; }
+}
+window.openYT = function(url, name) {
+  const backdrop = document.getElementById('yt-sheet-backdrop');
+  const sheet    = document.getElementById('yt-sheet');
+  const iframe   = document.getElementById('yt-iframe');
+  const title    = document.getElementById('yt-sheet-title');
+  iframe.src = ytEmbedUrl(url);
+  title.textContent = name || '影片';
+  backdrop.hidden = false;
+  sheet.hidden = false;
+  document.body.style.overflow = 'hidden';
+};
+window.closeYT = function() {
+  const backdrop = document.getElementById('yt-sheet-backdrop');
+  const sheet    = document.getElementById('yt-sheet');
+  const iframe   = document.getElementById('yt-iframe');
+  iframe.src = '';   // 停止播放
+  backdrop.hidden = true;
+  sheet.hidden = true;
+  document.body.style.overflow = '';
+};
 
 window.toggleProgressCharts = async (programId) => {
   const container = document.getElementById('progress-charts-container');
@@ -2045,6 +2082,29 @@ button:hover{opacity:.85}
   background:rgba(245,158,11,.12);border-radius:4px;padding:1px 7px;
   text-decoration:none;flex-shrink:0}
 .ex-client-record{display:flex;justify-content:flex-end;margin-top:4px}
+
+/* ── YouTube Bottom Sheet ───────────────────────────────────── */
+.yt-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:400;
+  animation:yt-fade-in .2s ease}
+.yt-sheet{position:fixed;left:0;right:0;bottom:0;z-index:401;
+  background:var(--bg2);border-radius:16px 16px 0 0;
+  border-top:1px solid var(--border);
+  display:flex;flex-direction:column;
+  max-height:75vh;
+  animation:yt-slide-up .25s cubic-bezier(.32,1.1,.5,1)}
+.yt-sheet-handle{width:36px;height:4px;background:var(--border);
+  border-radius:2px;margin:10px auto 4px}
+.yt-sheet-header{display:flex;align-items:center;gap:8px;
+  padding:0 16px 10px;border-bottom:1px solid var(--border)}
+.yt-sheet-title{flex:1;font-size:14px;font-weight:600;color:var(--fg);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.yt-sheet-close{background:none;border:none;color:var(--fg2);
+  font-size:18px;cursor:pointer;padding:4px 8px;line-height:1}
+.yt-player-wrap{flex:1;overflow:hidden;position:relative;padding-bottom:0}
+.yt-player-wrap iframe{width:100%;aspect-ratio:16/9;display:block;border:none}
+@keyframes yt-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes yt-slide-up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+
 .day-notes{background:var(--bg3);border-radius:6px;padding:8px 12px;
   font-size:13px;color:var(--fg2);margin-bottom:12px}
 
@@ -2196,6 +2256,21 @@ button:hover{opacity:.85}
     </div>
   </div>
   <div id="picker-list"></div>
+</div>
+
+<!-- ── YouTube Bottom Sheet ───────────────────────────────────── -->
+<div id="yt-sheet-backdrop" class="yt-backdrop" onclick="closeYT()" hidden></div>
+<div id="yt-sheet" class="yt-sheet" hidden>
+  <div class="yt-sheet-handle"></div>
+  <div class="yt-sheet-header">
+    <span id="yt-sheet-title" class="yt-sheet-title"></span>
+    <button class="yt-sheet-close" onclick="closeYT()">✕</button>
+  </div>
+  <div class="yt-player-wrap">
+    <iframe id="yt-iframe" src="" frameborder="0"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+      allowfullscreen></iframe>
+  </div>
 </div>
 
 </body>
