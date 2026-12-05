@@ -646,6 +646,7 @@ function renderEditor() {
       <input id="prog-title" class="title-input" placeholder="課表名稱…" value="${esc(p.title||'')}">
       <div class="editor-actions">
         <button class="btn-overview" onclick="openOverview()" title="課表總覽">📋 總覽</button>
+        <button class="btn-preview" onclick="openClientPreview()" title="預覽客戶視角">👁 客戶預覽</button>
         <button class="btn-secondary" onclick="saveProgram('draft')">儲存草稿</button>
         <button class="btn-primary" onclick="saveProgram('published')">發布給客戶</button>
       </div>
@@ -670,6 +671,104 @@ window.openOverview = () => {
 window.closeOverview = () => {
   document.getElementById('overview-drawer').classList.add('hidden');
 };
+
+// ── 客戶視角預覽 ──────────────────────────────────────────────────
+window.openClientPreview = () => {
+  const p = currentProgram;
+  if (!p) { alert('請先儲存課表草稿再預覽'); return; }
+  const overlay = document.getElementById('client-preview-overlay');
+  const body = document.getElementById('client-preview-body');
+  overlay.classList.remove('hidden');
+  // 暫存 view-content 並借用 renderClientProgramView
+  const origEl = document.getElementById('view-content');
+  const origHTML = origEl.innerHTML;
+  // 用隱藏容器渲染，再搬進 preview body
+  origEl.innerHTML = '';
+  renderClientProgramView(p);
+  body.innerHTML = origEl.innerHTML;
+  origEl.innerHTML = origHTML;
+  // 把 preview body 裡的 onclick 重新指向 preview 內部的 render
+  _patchPreviewHandlers(body, p);
+};
+window.closeClientPreview = () => {
+  document.getElementById('client-preview-overlay').classList.add('hidden');
+  document.getElementById('client-preview-body').innerHTML = '';
+};
+
+function _patchPreviewHandlers(container, p) {
+  // 讓 week/day tab 切換在 preview 內正常運作（獨立狀態）
+  let cw = 0, cd = 0;
+  const weeks = p.weeks || [];
+
+  function renderPreview() {
+    const week = weeks[cw];
+    const days = week?.days || [];
+    const day  = days[cd];
+    const blocks = day?.blocks || [];
+
+    // 重用 renderClientProgramView 的輸出格式，直接重繪 body
+    const body = document.getElementById('client-preview-body');
+    // 暫用 view-content 渲染，把 curW/curD 傳進去的方式不可行；改直接生成 HTML
+    body.innerHTML = _renderPreviewBody(p, weeks, cw, cd, blocks, days);
+    // 重新綁定 tab click
+    body.querySelectorAll('[data-pw]').forEach(btn => {
+      btn.addEventListener('click', () => { cw = +btn.dataset.pw; cd = 0; renderPreview(); });
+    });
+    body.querySelectorAll('[data-pd]').forEach(btn => {
+      btn.addEventListener('click', () => { cd = +btn.dataset.pd; renderPreview(); });
+    });
+  }
+  renderPreview();
+}
+
+function _renderPreviewBody(p, weeks, cw, cd, blocks, days) {
+  const week = weeks[cw];
+  days = week?.days || [];
+  const day = days[cd];
+  blocks = day?.blocks || [];
+  const esc2 = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  let html = `<div style="padding:12px 16px 24px">`;
+  // 標題
+  html += `<h2 style="font-family:'Space Grotesk',sans-serif;font-size:18px;font-weight:700;margin:0 0 12px">${esc2(p.title||'')}</h2>`;
+  // 週 tabs
+  html += `<div class="week-tabs" style="margin-bottom:8px">`;
+  weeks.forEach((w,i) => {
+    html += `<button class="week-tab${i===cw?' active':''}" data-pw="${i}">W${w.weekNum||i+1}</button>`;
+  });
+  html += `</div>`;
+  // 日 tabs
+  html += `<div class="day-tabs">`;
+  days.forEach((d,i) => {
+    html += `<button class="day-tab${i===cd?' active':''}" data-pd="${i}">D${d.dayNum||i+1}</button>`;
+  });
+  html += `</div>`;
+  if (!day) { html += `<p class="muted" style="margin-top:16px;text-align:center">此日無訓練內容</p></div>`; return html; }
+  if (day.notes) html += `<div class="day-notes">${esc2(day.notes)}</div>`;
+  // blocks
+  blocks.forEach((b, bIdx) => {
+    html += `<div class="block-client">`;
+    if (b.name) html += `<div class="block-client-title">${esc2(b.name)}</div>`;
+    (b.exercises||[]).forEach((ex, eIdx) => {
+      const idx = String.fromCharCode(65+bIdx)+(eIdx+1);
+      const rpeStr = ex.rpe ? ` ／ RPE ${ex.rpe}` : '';
+      html += `<div class="ex-row-client">
+        <div class="ex-client-top">
+          <span class="ex-client-idx">${idx}</span>
+          <span class="ex-client-name">${esc2(ex.name)}</span>
+          ${ex.youtubeUrl ? `<button class="yt-link-client" onclick="openYT('${esc2(ex.youtubeUrl)}','${esc2(ex.name)}')">▶ 影片</button>` : ''}
+        </div>
+        <div class="ex-row-params-client">${ex.sets||''}組 × ${esc2(ex.reps||'')}${rpeStr}</div>
+        ${ex.notes ? `<div class="ex-notes-client">${esc2(ex.notes)}</div>` : ''}
+        <div class="ex-client-record">
+          <button class="btn-fb-trigger btn-sm">📝 記錄</button>
+        </div>
+      </div>`;
+    });
+    html += `</div>`;
+  });
+  html += `</div>`;
+  return html;
+}
 
 function renderOverview() {
   const p = currentProgram;
@@ -1961,9 +2060,30 @@ button:hover{opacity:.85}
 .btn-overview{padding:6px 12px;font-size:13px;border-radius:var(--radius);border:1px solid var(--border);
   background:var(--bg2);color:var(--fg);cursor:pointer}
 .btn-overview:hover{border-color:var(--accent);color:var(--accent)}
+.btn-preview{padding:6px 12px;font-size:13px;border-radius:var(--radius);
+  border:1px solid var(--accent);background:rgba(99,102,241,.1);
+  color:var(--accent);cursor:pointer;font-weight:600}
+.btn-preview:hover{background:rgba(99,102,241,.22)}
 .btn-icon{background:none;border:none;color:var(--fg2);font-size:18px;cursor:pointer;
   padding:4px 8px;border-radius:6px}
 .btn-icon:hover{background:var(--bg3)}
+/* ── 客戶預覽 Overlay ─────────────────────────────────────────── */
+.client-preview-overlay{position:fixed;inset:0;z-index:250;display:flex;justify-content:center;align-items:flex-start}
+.client-preview-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.6)}
+.client-preview-panel{position:relative;width:min(480px,96vw);max-height:92vh;
+  background:var(--bg1);border-radius:12px;margin-top:4vh;
+  display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:0 8px 48px rgba(0,0,0,.5)}
+.client-preview-header{display:flex;align-items:center;gap:8px;
+  padding:12px 16px;border-bottom:1px solid var(--border);flex-shrink:0;
+  background:var(--bg2)}
+.client-preview-title{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px;flex-shrink:0}
+.client-preview-note{flex:1;font-size:11px;color:var(--fg2);text-align:center}
+#client-preview-body{overflow-y:auto;flex:1;padding:0}
+/* 預覽模式：停用記錄按鈕 */
+#client-preview-body .btn-fb-trigger{opacity:.4;pointer-events:none;cursor:default}
+#client-preview-body .btn-fb-trigger::after{content:' (預覽)';font-size:10px}
+
 .overview-drawer{position:fixed;inset:0;z-index:200;display:flex;justify-content:flex-end}
 .overview-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.5)}
 .overview-panel{position:relative;width:min(480px,96vw);background:var(--bg1);
@@ -2234,6 +2354,19 @@ button:hover{opacity:.85}
       <button class="btn-icon" onclick="closeOverview()">✕</button>
     </div>
     <div id="overview-body"></div>
+  </div>
+</div>
+
+<!-- 客戶預覽 Overlay -->
+<div id="client-preview-overlay" class="client-preview-overlay hidden">
+  <div class="client-preview-backdrop" onclick="closeClientPreview()"></div>
+  <div class="client-preview-panel">
+    <div class="client-preview-header">
+      <span class="client-preview-title">👁 客戶視角預覽</span>
+      <span class="client-preview-note">此為預覽模式，記錄功能不可用</span>
+      <button class="btn-icon" onclick="closeClientPreview()">✕</button>
+    </div>
+    <div id="client-preview-body"></div>
   </div>
 </div>
 
