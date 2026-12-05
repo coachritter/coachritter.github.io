@@ -2108,8 +2108,15 @@ button:hover{opacity:.85}
   background:var(--bg2);border-radius:16px 16px 0 0;
   border-top:1px solid var(--border);
   display:flex;flex-direction:column;
-  height:50vh;
+  /* 高度由內容決定，但不超過 55vh */
+  max-height:55vh;
   animation:yt-slide-up .25s cubic-bezier(.32,1.1,.5,1)}
+/* 桌電：限制 sheet 寬度置中，避免影片過寬 */
+@media(min-width:700px){
+  .yt-sheet{left:50%;right:auto;transform:translateX(-50%);
+    width:min(640px,80vw);border-radius:12px;bottom:24px}
+  .yt-sheet.yt-open{transform:translateX(-50%)}
+}
 .yt-sheet-handle{width:36px;height:4px;background:var(--border);
   border-radius:2px;margin:10px auto 4px}
 .yt-sheet-header{display:flex;align-items:center;gap:8px;
@@ -2118,10 +2125,17 @@ button:hover{opacity:.85}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .yt-sheet-close{background:none;border:none;color:var(--fg2);
   font-size:18px;cursor:pointer;padding:4px 8px;line-height:1}
-.yt-player-wrap{flex:1;overflow:hidden;position:relative;padding-bottom:0}
-.yt-player-wrap iframe{width:100%;aspect-ratio:16/9;display:block;border:none}
+.yt-player-wrap{flex:1;overflow:hidden;position:relative}
+/* iframe 填滿 player-wrap，高度由容器決定而非 aspect-ratio */
+.yt-player-wrap iframe{position:absolute;inset:0;width:100%;height:100%;border:none}
 @keyframes yt-fade-in{from{opacity:0}to{opacity:1}}
 @keyframes yt-slide-up{from{transform:translateY(100%)}to{transform:translateY(0)}}
+@media(min-width:700px){
+  @keyframes yt-slide-up{
+    from{transform:translateX(-50%) translateY(120%)}
+    to{transform:translateX(-50%) translateY(0)}
+  }
+}
 
 .day-notes{background:var(--bg3);border-radius:6px;padding:8px 12px;
   font-size:13px;color:var(--fg2);margin-bottom:12px}
