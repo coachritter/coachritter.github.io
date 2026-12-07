@@ -30,6 +30,5 @@ jobs:
           publish_branch: gh-pages
           exclude_assets: '.github'
           enable_jekyll: false
-          force_orphan: false
-          commit_message: "Deploy ${{ github.sha }}"
+          force_orphan: true
 
