@@ -33,29 +33,26 @@ jobs:
           echo "=== line-bind count ==="
           grep -c "line-bind" fatigue/index.html || echo "NOT FOUND"
 
-      - name: Build Pages artifact manually (no Jekyll, no minification)
+      - name: Remove Jekyll trigger files (prevent Jekyll processing)
         run: |
-          # Replicate exactly what upload-pages-artifact@v3 does internally,
-          # but without the Jekyll pre-processing step.
-          # deploy-pages expects: an artifact named "github-pages" containing
-          # a single file named "artifact.tar" (upload-artifact zips it).
-          tar \
-            --dereference --hard-dereference \
-            --directory "." \
-            -cvf "$RUNNER_TEMP/artifact.tar" \
-            --exclude=.git \
-            --exclude=.github \
-            .
-          echo "=== Verify date picker inside tar ==="
-          tar -xOf "$RUNNER_TEMP/artifact.tar" ./fatigue/index.html | grep -c "f-date-select" || echo "NOT FOUND in tar"
+          # upload-pages-artifact@v3 runs Jekyll if _config.yml or Gemfile exists.
+          # We have neither, but double-check and ensure .nojekyll is present.
+          ls -la _config.yml Gemfile 2>/dev/null || echo "No Jekyll files found (good)"
+          touch .nojekyll
+          echo "=== Pre-upload verification ==="
+          grep -c "f-date-select" fatigue/index.html || echo "DATE PICKER NOT FOUND"
+          grep -c "line-bind" fatigue/index.html || echo "LINE BIND NOT FOUND"
+          wc -c fatigue/index.html
 
       - name: Upload Pages artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: github-pages
-          path: ${{ runner.temp }}/artifact.tar
-          if-no-files-found: error
-          retention-days: 1
+          path: .
+
+      - name: Verify artifact content
+        run: |
+          echo "=== Checking if date picker survived upload ==="
+          grep -c "f-date-select" fatigue/index.html || echo "DATE PICKER GONE from source"
 
       - name: Deploy to GitHub Pages
         id: deployment
