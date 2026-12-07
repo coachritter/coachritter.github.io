@@ -1658,20 +1658,22 @@ async function loadLatestCoachReply(programId, weekIdx, dayIdx, blockIdx, exerci
   const user = currentUser;
   if (!user) return;
   try {
-    const filters = [
+    // 避免 composite index：只用兩個 equality filters，前端再篩選
+    const q = query(
+      collection(db, 'feedback'),
       where('clientId', '==', user.uid),
-      where('programId', '==', programId),
-      where('type', '==', type),
-    ];
-    if (type === 'exercise') {
-      filters.push(where('blockIdx', '==', blockIdx), where('exerciseIdx', '==', exerciseIdx));
-    } else if (type === 'day') {
-      filters.push(where('weekIdx', '==', weekIdx), where('dayIdx', '==', dayIdx));
-    }
-    const q = query(collection(db, 'feedback'), ...filters, limit(20));
+      where('programId', '==', programId)
+    );
     const snap = await getDocs(q);
     if (!snap.empty) {
-      const withReply = snap.docs.map(d=>d.data()).filter(d=>d.coachReply);
+      const all = snap.docs.map(d=>d.data());
+      const matched = all.filter(d => {
+        if (d.type !== type) return false;
+        if (type === 'exercise') return d.blockIdx === blockIdx && d.exerciseIdx === exerciseIdx;
+        if (type === 'day') return d.weekIdx === weekIdx && d.dayIdx === dayIdx;
+        return true;
+      });
+      const withReply = matched.filter(d => d.coachReply);
       if (withReply.length) {
         const latest = withReply.sort((a,b)=>(b.repliedAt?.toMillis?.()??0)-(a.repliedAt?.toMillis?.()??0))[0];
         el.querySelector('.fb-modal-reply-text').textContent = latest.coachReply;
