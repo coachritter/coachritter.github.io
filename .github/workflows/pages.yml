@@ -29,20 +29,33 @@ jobs:
           echo "=== fatigue/index.html size ==="
           wc -c fatigue/index.html
           echo "=== f-date-select count (date picker) ==="
-          grep -c "f-date-select" fatigue/index.html
+          grep -c "f-date-select" fatigue/index.html || echo "NOT FOUND"
           echo "=== line-bind count ==="
-          grep -c "line-bind" fatigue/index.html
+          grep -c "line-bind" fatigue/index.html || echo "NOT FOUND"
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-        with:
-          enablement: false
+      - name: Build Pages artifact manually (no Jekyll, no minification)
+        run: |
+          # Replicate exactly what upload-pages-artifact@v3 does internally,
+          # but without the Jekyll pre-processing step.
+          # deploy-pages expects: an artifact named "github-pages" containing
+          # a single file named "artifact.tar" (upload-artifact zips it).
+          tar \
+            --dereference --hard-dereference \
+            --directory "." \
+            -cvf "$RUNNER_TEMP/artifact.tar" \
+            --exclude=.git \
+            --exclude=.github \
+            .
+          echo "=== Verify date picker inside tar ==="
+          tar -xOf "$RUNNER_TEMP/artifact.tar" ./fatigue/index.html | grep -c "f-date-select" || echo "NOT FOUND in tar"
 
-      - name: Upload Pages artifact (Jekyll disabled)
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload Pages artifact
+        uses: actions/upload-artifact@v4
         with:
-          path: '.'
-          jekyll: false
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Deploy to GitHub Pages
         id: deployment
