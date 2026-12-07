@@ -23,22 +23,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Package site
-        run: |
-          tar \
-            --dereference --hard-dereference \
-            --directory . \
-            -cvf artifact.tar \
-            --exclude=.git \
-            --exclude=.github \
-            .
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: github-pages
-          path: artifact.tar
-          if-no-files-found: error
-          retention-days: 1
+          path: '.'
+      - name: Verify artifact contents
+        run: |
+          echo "=== Checking artifact tar contents ==="
+          tar -tvf /tmp/artifact.tar.gz 2>/dev/null | grep fatigue || \
+          tar -tvf artifact.tar.gz 2>/dev/null | grep fatigue || \
+          find /tmp -name "*.tar*" 2>/dev/null | head -5 || \
+          echo "Cannot find artifact file to inspect"
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
