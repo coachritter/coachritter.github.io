@@ -567,7 +567,18 @@ function renderFeedbackItem(f) {
       </div>
       ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
       ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
-      ${!f.read ? `<button class="btn-sm btn-read" onclick="markFeedbackRead('${f.id}',this)">標為已讀</button>` : ''}
+      ${f.coachReply ? `<div class="fb-coach-reply"><span class="fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
+      <div class="fb-reply-row" id="fb-reply-row-${f.id}" style="display:none">
+        <textarea class="fb-reply-input" id="fb-reply-input-${f.id}" placeholder="輸入回覆…" rows="2"></textarea>
+        <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:4px">
+          <button class="btn-sm btn-secondary" onclick="document.getElementById('fb-reply-row-${f.id}').style.display='none'">取消</button>
+          <button class="btn-sm btn-primary" onclick="submitCoachReply('${f.id}',this)">送出回覆</button>
+        </div>
+      </div>
+      <div class="fb-item-actions">
+        ${!f.read ? `<button class="btn-sm btn-read" onclick="markFeedbackRead('${f.id}',this)">標為已讀</button>` : ''}
+        <button class="btn-sm btn-reply" onclick="toggleReplyRow('${f.id}',${!!f.coachReply})">${f.coachReply ? '修改回覆' : '回覆'}</button>
+      </div>
     </div>`;
 }
 
@@ -581,6 +592,63 @@ window.markFeedbackRead = async (id, btn) => {
       btn?.remove();
     }
   } catch(e) { alert('操作失敗：'+e.message); }
+};
+
+window.toggleReplyRow = (id, hasReply) => {
+  const row = document.getElementById(`fb-reply-row-${id}`);
+  if (!row) return;
+  const isVisible = row.style.display !== 'none';
+  row.style.display = isVisible ? 'none' : '';
+  if (!isVisible) {
+    // 如果已有回覆，預填現有內容
+    if (hasReply) {
+      const item = document.querySelector(`.fb-item[data-fbid="${id}"]`);
+      const existing = item?.querySelector('.fb-coach-reply')?.textContent?.replace('💬 教練回覆','').trim() || '';
+      const input = document.getElementById(`fb-reply-input-${id}`);
+      if (input && existing) input.value = existing;
+    }
+    document.getElementById(`fb-reply-input-${id}`)?.focus();
+  }
+};
+
+window.submitCoachReply = async (id, btn) => {
+  const input = document.getElementById(`fb-reply-input-${id}`);
+  const text = input?.value?.trim();
+  if (!text) { alert('請輸入回覆內容'); return; }
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    await updateDoc(doc(db,'feedback',id), {
+      coachReply: text,
+      repliedAt: serverTimestamp(),
+      read: true,
+    });
+    // 更新畫面
+    const item = document.querySelector(`.fb-item[data-fbid="${id}"]`);
+    if (item) {
+      // 更新或新增回覆顯示
+      let replyEl = item.querySelector('.fb-coach-reply');
+      if (replyEl) {
+        replyEl.innerHTML = `<span class="fb-reply-label">💬 教練回覆</span>${esc(text)}`;
+      } else {
+        const contentEl = item.querySelector('.fb-content');
+        const replyDiv = document.createElement('div');
+        replyDiv.className = 'fb-coach-reply';
+        replyDiv.innerHTML = `<span class="fb-reply-label">💬 教練回覆</span>${esc(text)}`;
+        (contentEl || item.querySelector('.fb-item-header'))?.after(replyDiv);
+      }
+      // 標為已讀、隱藏 NEW badge
+      item.classList.remove('fb-unread');
+      item.querySelector('.fb-new-dot')?.remove();
+      item.querySelector('.btn-read')?.remove();
+      // 修改按鈕文字
+      const replyBtn = item.querySelector('.btn-reply');
+      if (replyBtn) replyBtn.textContent = '修改回覆';
+      // 關閉輸入框
+      document.getElementById(`fb-reply-row-${id}`).style.display = 'none';
+    }
+  } catch(e) { alert('送出失敗：' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '送出回覆'; }
 };
 
 window.markAllFeedbackRead = async () => {
@@ -1358,6 +1426,9 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
+  // 清空教練回覆顯示
+  const replyEl = document.getElementById('fb-modal-coach-reply');
+  if (replyEl) replyEl.style.display = 'none';
   // 只有動作級別才顯示重量/RPE 和上次記錄
   const isExercise = type === 'exercise';
   document.getElementById('fb-modal-metrics').style.display = isExercise ? '' : 'none';
@@ -1369,6 +1440,8 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
     const el = document.getElementById('fb-prev-record');
     if (el) el.textContent = '';
   }
+  // 載入教練回覆（取該位置最新一筆有回覆的記錄）
+  loadLatestCoachReply(programId, weekIdx, dayIdx, blockIdx, exerciseIdx, type);
 };
 
 window.closeFeedbackModal = () => {
@@ -1578,6 +1651,36 @@ function drawLineChart(records) {
 
 // ── 客戶端：回饋 Modal 升級（Feature 2）──────────────────────────
 // 開啟時顯示上次記錄供參考
+async function loadLatestCoachReply(programId, weekIdx, dayIdx, blockIdx, exerciseIdx, type) {
+  const el = document.getElementById('fb-modal-coach-reply');
+  if (!el) return;
+  el.style.display = 'none';
+  const user = currentUser;
+  if (!user) return;
+  try {
+    const filters = [
+      where('clientId', '==', user.uid),
+      where('programId', '==', programId),
+      where('type', '==', type),
+    ];
+    if (type === 'exercise') {
+      filters.push(where('blockIdx', '==', blockIdx), where('exerciseIdx', '==', exerciseIdx));
+    } else if (type === 'day') {
+      filters.push(where('weekIdx', '==', weekIdx), where('dayIdx', '==', dayIdx));
+    }
+    const q = query(collection(db, 'feedback'), ...filters, limit(20));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const withReply = snap.docs.map(d=>d.data()).filter(d=>d.coachReply);
+      if (withReply.length) {
+        const latest = withReply.sort((a,b)=>(b.repliedAt?.toMillis?.()??0)-(a.repliedAt?.toMillis?.()??0))[0];
+        el.querySelector('.fb-modal-reply-text').textContent = latest.coachReply;
+        el.style.display = '';
+      }
+    }
+  } catch(_) {}
+}
+
 async function loadPrevRecord(programId, weekIdx, dayIdx, blockIdx, exerciseIdx) {
   const el = document.getElementById('fb-prev-record');
   if (!el) return;
@@ -2184,6 +2287,14 @@ button:hover{opacity:.85}
 .fb-modal-row textarea{height:80px;resize:vertical;font-family:inherit}
 .fb-modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
 .fb-err{color:var(--warn);font-size:12px;min-height:16px;margin-bottom:4px}
+.fb-coach-reply{margin-top:8px;background:color-mix(in srgb,var(--accent) 10%,var(--card-bg));border-left:3px solid var(--accent);border-radius:0 6px 6px 0;padding:6px 10px;font-size:13px;color:var(--fg);line-height:1.5}
+.fb-reply-label{display:block;font-size:11px;font-weight:700;color:var(--accent);margin-bottom:2px}
+.fb-item-actions{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.btn-reply{background:transparent;border:1px solid var(--accent);color:var(--accent);padding:2px 10px;border-radius:6px;font-size:12px;cursor:pointer}
+.btn-reply:hover{background:var(--accent);color:#fff}
+.fb-reply-row{margin-top:8px}
+.fb-reply-input{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px;color:var(--fg);font-family:inherit;resize:vertical;box-sizing:border-box}
+.fb-reply-input:focus{outline:none;border-color:var(--accent)}
 
 /* ── Feedback trigger button (client) ───────────────────────── */
 .btn-fb-trigger{background:transparent;border:1px solid var(--fg3);color:var(--fg2);
@@ -2389,6 +2500,10 @@ button:hover{opacity:.85}
 <div id="fb-modal" class="hidden" onclick="if(event.target===this)closeFeedbackModal()">
   <div id="fb-modal-panel">
     <h4 id="fb-modal-title">回饋</h4>
+    <div id="fb-modal-coach-reply" style="display:none;background:color-mix(in srgb,var(--accent) 10%,var(--card-bg));border-left:3px solid var(--accent);border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:13px">
+      <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:3px">💬 教練回覆</div>
+      <div class="fb-modal-reply-text" style="color:var(--fg);line-height:1.5"></div>
+    </div>
     <div id="fb-prev-record" style="font-size:12px;color:var(--accent);background:rgba(79,110,247,.1);border-radius:6px;padding:5px 10px;margin-bottom:10px;min-height:0;display:block"></div>
     <div id="fb-modal-metrics">
       <div class="fb-modal-row" style="display:flex;gap:10px">
