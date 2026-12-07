@@ -6,9 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: "pages"
@@ -16,9 +14,6 @@ concurrency:
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -33,21 +28,12 @@ jobs:
           echo "=== line-bind count ==="
           grep -c "line-bind" fatigue/index.html
 
-      - name: Create .nojekyll
-        run: touch .nojekyll
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Deploy raw HTML to gh-pages (no Jekyll)
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          path: '.'
-
-      - name: Verify artifact size
-        run: |
-          echo "Source fatigue/index.html: $(wc -c < fatigue/index.html) bytes"
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: .
+          publish_branch: gh-pages
+          exclude_assets: '.github'
+          force_orphan: true
+          enable_jekyll: false
