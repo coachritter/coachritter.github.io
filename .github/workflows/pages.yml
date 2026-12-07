@@ -32,12 +32,3 @@ jobs:
           enable_jekyll: false
           force_orphan: false
 
-      - name: Verify gh-pages branch after deploy
-        run: |
-          git fetch origin gh-pages
-          echo "=== gh-pages branch fatigue/index.html size ==="
-          git show origin/gh-pages:fatigue/index.html | wc -c
-          echo "=== line-bind count in gh-pages ==="
-          git show origin/gh-pages:fatigue/index.html | grep -c "line-bind" || echo "0"
-          echo "=== .nojekyll exists? ==="
-          git show origin/gh-pages:.nojekyll && echo "YES" || echo "NO"
