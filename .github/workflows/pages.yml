@@ -6,7 +6,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: "pages"
@@ -14,6 +16,9 @@ concurrency:
 
 jobs:
   deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -28,12 +33,17 @@ jobs:
           echo "=== line-bind count ==="
           grep -c "line-bind" fatigue/index.html
 
-      - name: Deploy raw HTML to gh-pages (no Jekyll)
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: .
-          publish_branch: gh-pages
-          exclude_assets: '.github'
-          force_orphan: true
-          enable_jekyll: false
+          enablement: false
+
+      - name: Upload Pages artifact (Jekyll disabled)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+          jekyll: false
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
