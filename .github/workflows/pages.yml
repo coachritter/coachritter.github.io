@@ -6,36 +6,30 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  contents: write
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: '.'
-      - name: Verify artifact contents
+
+      - name: Verify fatigue/index.html has LINE card
         run: |
-          echo "=== Checking artifact tar contents ==="
-          tar -tvf /tmp/artifact.tar.gz 2>/dev/null | grep fatigue || \
-          tar -tvf artifact.tar.gz 2>/dev/null | grep fatigue || \
-          find /tmp -name "*.tar*" 2>/dev/null | head -5 || \
-          echo "Cannot find artifact file to inspect"
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          if grep -q "line-bind" fatigue/index.html; then
+            echo "✅ LINE card found in fatigue/index.html"
+            grep -c "line-bind" fatigue/index.html
+          else
+            echo "❌ LINE card NOT found!"
+            exit 1
+          fi
+
+      - name: Deploy to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: .
+          publish_branch: gh-pages
+          exclude_assets: '.github'
+          force_orphan: false
