@@ -6,19 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  contents: write
 
 jobs:
   deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -31,32 +22,22 @@ jobs:
           echo "=== line-bind count ==="
           grep -c "line-bind" fatigue/index.html
 
-      - name: Create pages artifact tar (bypass Jekyll entirely)
-        run: |
-          # Mimic exactly what upload-pages-artifact does internally,
-          # but skip the Jekyll build step it triggers.
-          # The deploy-pages action expects: artifact named "github-pages",
-          # containing a single file "artifact.tar" (NOT .tar.gz).
-          tar \
-            --dereference --hard-dereference \
-            --directory . \
-            -cf artifact.tar \
-            --exclude=".git" \
-            --exclude=".github" \
-            .
-          echo "=== artifact.tar size ==="
-          ls -lh artifact.tar
-          echo "=== fatigue files in tar ==="
-          tar -tf artifact.tar | grep fatigue | head -10
-
-      - name: Upload pages artifact (raw, no Jekyll)
-        uses: actions/upload-artifact@v4
+      - name: Deploy to gh-pages (with .nojekyll)
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          name: github-pages
-          path: artifact.tar
-          retention-days: 1
-          if-no-files-found: error
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: .
+          publish_branch: gh-pages
+          exclude_assets: '.github'
+          enable_jekyll: false
+          force_orphan: false
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Verify gh-pages branch after deploy
+        run: |
+          git fetch origin gh-pages
+          echo "=== gh-pages branch fatigue/index.html size ==="
+          git show origin/gh-pages:fatigue/index.html | wc -c
+          echo "=== line-bind count in gh-pages ==="
+          git show origin/gh-pages:fatigue/index.html | grep -c "line-bind" || echo "0"
+          echo "=== .nojekyll exists? ==="
+          git show origin/gh-pages:.nojekyll && echo "YES" || echo "NO"
