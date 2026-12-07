@@ -6,30 +6,57 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify fatigue/index.html has LINE card
+      - name: Verify LINE card in source
         run: |
-          if grep -q "line-bind" fatigue/index.html; then
-            echo "✅ LINE card found in fatigue/index.html"
-            grep -c "line-bind" fatigue/index.html
-          else
-            echo "❌ LINE card NOT found!"
-            exit 1
-          fi
+          echo "=== fatigue/index.html size ==="
+          wc -c fatigue/index.html
+          echo "=== line-bind count ==="
+          grep -c "line-bind" fatigue/index.html
 
-      - name: Deploy to gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
+      - name: Create pages artifact tar (bypass Jekyll entirely)
+        run: |
+          # Mimic exactly what upload-pages-artifact does internally,
+          # but skip the Jekyll build step it triggers.
+          # The deploy-pages action expects: artifact named "github-pages",
+          # containing a single file "artifact.tar" (NOT .tar.gz).
+          tar \
+            --dereference --hard-dereference \
+            --directory . \
+            -cf artifact.tar \
+            --exclude=".git" \
+            --exclude=".github" \
+            .
+          echo "=== artifact.tar size ==="
+          ls -lh artifact.tar
+          echo "=== fatigue files in tar ==="
+          tar -tf artifact.tar | grep fatigue | head -10
+
+      - name: Upload pages artifact (raw, no Jekyll)
+        uses: actions/upload-artifact@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: .
-          publish_branch: gh-pages
-          exclude_assets: '.github'
-          force_orphan: false
+          name: github-pages
+          path: artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
