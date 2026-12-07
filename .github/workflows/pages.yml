@@ -22,13 +22,31 @@ jobs:
           echo "=== line-bind count ==="
           grep -c "line-bind" fatigue/index.html
 
-      - name: Deploy to gh-pages (with .nojekyll)
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: .
-          publish_branch: gh-pages
-          exclude_assets: '.github'
-          enable_jekyll: false
-          force_orphan: true
+      - name: Create .nojekyll
+        run: touch .nojekyll
 
+      - name: Deploy to gh-pages via git push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          # Create a temporary directory for gh-pages content
+          mkdir -p /tmp/gh-pages-content
+          rsync -av --exclude='.git' --exclude='.github' . /tmp/gh-pages-content/
+
+          # Switch to gh-pages branch (orphan to ensure clean state)
+          git checkout --orphan gh-pages-new
+          git rm -rf . --quiet
+
+          # Copy content back
+          cp -r /tmp/gh-pages-content/. .
+
+          # Verify LINE card is present
+          echo "=== After copy: fatigue/index.html size ==="
+          wc -c fatigue/index.html
+          grep -c "line-bind" fatigue/index.html
+
+          # Commit and force push to gh-pages
+          git add -A
+          git commit -m "Deploy $(date -u '+%Y-%m-%dT%H:%M:%SZ') from main"
+          git push origin gh-pages-new:gh-pages --force
