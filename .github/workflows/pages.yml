@@ -31,4 +31,5 @@ jobs:
           exclude_assets: '.github'
           enable_jekyll: false
           force_orphan: false
+          commit_message: "Deploy ${{ github.sha }}"
 
