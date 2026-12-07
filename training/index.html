@@ -484,8 +484,9 @@ async function renderFeedbackPage() {
   const el = document.getElementById('feedback-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
   try {
-    const snap = await getDocs(query(collection(db,'feedback'), orderBy('createdAt','desc')));
-    _allFeedback = snap.docs.map(d=>({id:d.id,...d.data()}));
+    const snap = await getDocs(query(collection(db,'feedback')));
+    _allFeedback = snap.docs.map(d=>({id:d.id,...d.data()}))
+      .sort((a,b)=>(b.createdAt?.toMillis?.()??0)-(a.createdAt?.toMillis?.()??0));
     if (!_allFeedback.length) {
       el.innerHTML = `<p class="muted" style="text-align:center;margin-top:2rem">尚無任何回饋</p>`;
       return;
@@ -668,8 +669,9 @@ window.viewProgramFeedback = async (programId, title) => {
   el.innerHTML = `<div class="loading">載入中…</div>`;
   try {
     const snap = await getDocs(query(collection(db,'feedback'),
-      where('programId','==',programId), orderBy('createdAt','desc')));
-    const items = snap.docs.map(d=>({id:d.id,...d.data()}));
+      where('programId','==',programId)));
+    const items = snap.docs.map(d=>({id:d.id,...d.data()}))
+      .sort((a,b)=>(b.createdAt?.toMillis?.()??0)-(a.createdAt?.toMillis?.()??0));
     el.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
         <button class="btn-back" onclick="renderFeedbackPage()">← 全部回饋</button>
