@@ -974,6 +974,11 @@ function renderBlock(block, wIdx, dIdx, bIdx) {
 
 function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
   const label = String.fromCharCode(65+bIdx)+(eIdx+1);
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  const totalEx = day.blocks[bIdx].exercises.length;
+  const totalBlocks = day.blocks.length;
+  const blockOptions = day.blocks.map((b,bi) => bi===bIdx ? '' :
+    `<option value="${bi}">${esc(b.blockLabel||String.fromCharCode(65+bi))}區</option>`).join('');
   return `
     <div class="ex-row">
       <div class="ex-row-label">${label}</div>
@@ -998,7 +1003,14 @@ function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
         <input class="notes-input" value="${esc(ex.notes||'')}"
           onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'notes',this.value)" placeholder="備註…">
       </div>
-      <button class="btn-sm btn-danger ex-remove" onclick="removeExercise(${wIdx},${dIdx},${bIdx},${eIdx})">✕</button>
+      <div class="ex-row-actions">
+        <button class="btn-move" onclick="moveExercise(${wIdx},${dIdx},${bIdx},${eIdx},-1)" ${eIdx===0?'disabled':''} title="在此區塊內向上移">↑</button>
+        <button class="btn-move" onclick="moveExercise(${wIdx},${dIdx},${bIdx},${eIdx},1)" ${eIdx===totalEx-1?'disabled':''} title="在此區塊內向下移">↓</button>
+        ${totalBlocks>1 ? `<select class="ex-move-block-select" title="移至其他區塊" onchange="moveExToBlock(${wIdx},${dIdx},${bIdx},${eIdx},this.value);this.value=''">
+          <option value="">移至…</option>${blockOptions}
+        </select>` : ''}
+        <button class="btn-sm btn-danger ex-remove" onclick="removeExercise(${wIdx},${dIdx},${bIdx},${eIdx})">✕</button>
+      </div>
     </div>`;
 }
 
@@ -1116,6 +1128,23 @@ window.removeDay = (wIdx, dIdx) => {
 window.removeExercise = (wIdx, dIdx, bIdx, eIdx) => {
   currentProgram.weeks[wIdx].days[dIdx].blocks[bIdx].exercises.splice(eIdx,1);
   const day = currentProgram.weeks[wIdx].days[dIdx];
+  renderDayContent(day, wIdx, dIdx);
+};
+
+window.moveExercise = (wIdx, dIdx, bIdx, eIdx, dir) => {
+  const exs = currentProgram.weeks[wIdx].days[dIdx].blocks[bIdx].exercises;
+  const newIdx = eIdx + dir;
+  if (newIdx < 0 || newIdx >= exs.length) return;
+  [exs[eIdx], exs[newIdx]] = [exs[newIdx], exs[eIdx]];
+  renderDayContent(currentProgram.weeks[wIdx].days[dIdx], wIdx, dIdx);
+};
+
+window.moveExToBlock = (wIdx, dIdx, fromBIdx, eIdx, toBIdx) => {
+  toBIdx = parseInt(toBIdx);
+  if (isNaN(toBIdx)) return;
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  const [ex] = day.blocks[fromBIdx].exercises.splice(eIdx, 1);
+  day.blocks[toBIdx].exercises.push(ex);
   renderDayContent(day, wIdx, dIdx);
 };
 
@@ -2145,6 +2174,9 @@ button:hover{opacity:.85}
 .btn-move{background:transparent;border:1px solid var(--border);color:var(--fg2);width:26px;height:26px;border-radius:6px;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;line-height:1}
 .btn-move:hover:not(:disabled){background:var(--bg3);color:var(--fg)}
 .btn-move:disabled{opacity:0.25;cursor:default}
+.ex-row-actions{display:flex;align-items:center;gap:4px;padding:4px 12px 6px;flex-wrap:wrap}
+.ex-move-block-select{background:var(--bg3);border:1px solid var(--border);color:var(--fg2);border-radius:6px;font-size:12px;padding:2px 6px;height:26px;cursor:pointer}
+.ex-move-block-select:focus{outline:none;border-color:var(--accent)}
 .block-exercises{padding:8px 0}
 .ex-row{display:grid;grid-template-columns:32px 1fr auto;gap:4px;align-items:start;
   padding:6px 12px;border-bottom:1px solid var(--border)}
