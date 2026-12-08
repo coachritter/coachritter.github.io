@@ -1217,12 +1217,60 @@ async function renderClientMgmt() {
           <div class="muted small">${esc(c.email||'')}</div>
         </div>
         <div style="display:flex;gap:6px">
+          <button class="btn-sm" onclick="editClient('${c.id}','${esc(c.name||c.displayName||'')}','${esc(c.email||'')}','${esc(c.sport||'')}','${esc(c.note||'')}')">編輯</button>
           <button class="btn-sm" onclick="assignProgram('${c.id}')">指派課表</button>
           <button class="btn-sm btn-danger" onclick="deleteClient('${c.id}','${esc(c.name||c.email||c.id)}')">刪除</button>
         </div>
       </div>`).join('')
     : '<p class="muted">尚無客戶帳號</p>') + `</div>`;
 }
+
+window.editClient = (id, name, email, sport, note) => {
+  const m = document.getElementById('modal-exercise');
+  m.classList.remove('hidden');
+  m.innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+    <div class="modal-box" style="max-width:420px">
+      <h3>編輯客戶資料</h3>
+      <div class="form-group">
+        <label>姓名 / 團隊名稱</label>
+        <input id="edit-client-name" class="input" value="${name}" placeholder="客戶姓名" />
+      </div>
+      <div class="form-group">
+        <label>Email（唯讀）</label>
+        <input class="input" value="${email}" disabled style="opacity:.5" />
+      </div>
+      <div class="form-group">
+        <label>運動項目</label>
+        <input id="edit-client-sport" class="input" value="${sport}" placeholder="例：籃球、拳擊、桌球…" />
+      </div>
+      <div class="form-group">
+        <label>備註</label>
+        <textarea id="edit-client-note" class="input" rows="3" placeholder="訓練目標、傷病史…" style="resize:vertical">${note}</textarea>
+      </div>
+      <p id="edit-client-msg" class="muted" style="margin-top:4px;min-height:18px"></p>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn-primary" onclick="saveClientEdit('${id}')">儲存</button>
+        <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
+      </div>
+    </div>`;
+};
+
+window.saveClientEdit = async (id) => {
+  const name  = document.getElementById('edit-client-name').value.trim();
+  const sport = document.getElementById('edit-client-sport').value.trim();
+  const note  = document.getElementById('edit-client-note').value.trim();
+  const msg   = document.getElementById('edit-client-msg');
+  if (!name) { msg.textContent = '姓名不能空白'; return; }
+  msg.textContent = '儲存中…';
+  try {
+    await updateDoc(doc(db, 'clients', id), { name, sport, note, updatedAt: serverTimestamp() });
+    closeModal('modal-exercise');
+    renderClientsPage();
+  } catch(e) {
+    msg.textContent = '儲存失敗：' + e.message;
+  }
+};
 
 window.showAddClientForm = () => {
   document.getElementById('add-client-form').classList.remove('hidden');
