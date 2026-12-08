@@ -954,11 +954,16 @@ function renderDayContent(day, wIdx, dIdx) {
 
 function renderBlock(block, wIdx, dIdx, bIdx) {
   const exercises = block.exercises||[];
+  const totalBlocks = currentProgram.weeks[wIdx].days[dIdx].blocks.length;
   return `
     <div class="block" id="block-${bIdx}">
       <div class="block-header">
         <span class="block-label">${esc(block.blockLabel||String.fromCharCode(65+bIdx))}區</span>
-        <button class="btn-sm btn-danger" onclick="removeBlock(${wIdx},${dIdx},${bIdx})">✕</button>
+        <div style="display:flex;align-items:center;gap:4px">
+          <button class="btn-move" onclick="moveBlock(${wIdx},${dIdx},${bIdx},-1)" ${bIdx===0?'disabled':''} title="向上移">↑</button>
+          <button class="btn-move" onclick="moveBlock(${wIdx},${dIdx},${bIdx},1)" ${bIdx===totalBlocks-1?'disabled':''} title="向下移">↓</button>
+          <button class="btn-sm btn-danger" onclick="removeBlock(${wIdx},${dIdx},${bIdx})">✕</button>
+        </div>
       </div>
       <div class="block-exercises">
         ${exercises.map((ex,eIdx)=>renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx)).join('')}
@@ -1089,6 +1094,15 @@ window.addBlock = (wIdx, dIdx) => {
 window.removeBlock = (wIdx, dIdx, bIdx) => {
   const day = currentProgram.weeks[wIdx].days[dIdx];
   day.blocks.splice(bIdx,1);
+  renderDayContent(day, wIdx, dIdx);
+};
+
+window.moveBlock = (wIdx, dIdx, bIdx, dir) => {
+  const day = currentProgram.weeks[wIdx].days[dIdx];
+  const newIdx = bIdx + dir;
+  if (newIdx < 0 || newIdx >= day.blocks.length) return;
+  const blocks = day.blocks;
+  [blocks[bIdx], blocks[newIdx]] = [blocks[newIdx], blocks[bIdx]];
   renderDayContent(day, wIdx, dIdx);
 };
 
@@ -2128,6 +2142,9 @@ button:hover{opacity:.85}
 .block-header{display:flex;align-items:center;justify-content:space-between;
   padding:8px 12px;background:var(--bg3);border-bottom:1px solid var(--border)}
 .block-label{font-weight:700;font-family:'Space Grotesk',sans-serif;font-size:15px;color:var(--accent)}
+.btn-move{background:transparent;border:1px solid var(--border);color:var(--fg2);width:26px;height:26px;border-radius:6px;font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;line-height:1}
+.btn-move:hover:not(:disabled){background:var(--bg3);color:var(--fg)}
+.btn-move:disabled{opacity:0.25;cursor:default}
 .block-exercises{padding:8px 0}
 .ex-row{display:grid;grid-template-columns:32px 1fr auto;gap:4px;align-items:start;
   padding:6px 12px;border-bottom:1px solid var(--border)}
