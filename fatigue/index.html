@@ -180,9 +180,9 @@ input,select,textarea{font-family:inherit}
     <div class="card" style="margin-top:20px;">
       <div class="card-title">👤 選手基本資料</div>
       <div class="form-group" id="date-group">
-        <label class="form-label">填報日期</label>
-        <select class="form-select" id="f-date-select"></select>
-        <div id="date-hint" style="font-size:12px;color:var(--fg3);margin-top:6px;display:none;">📅 補填過去的記錄，日期將標記為所選日期</div>
+        <label class="form-label">📅 填報日期</label>
+        <input type="date" class="form-input" id="f-date-input" style="max-width:220px;" />
+        <div id="date-hint" style="font-size:12px;color:var(--fg3);margin-top:6px;display:none;">補填過去的記錄，資料將標記為所選日期</div>
       </div>
       <div class="form-group">
         <label class="form-label">隊伍 <span class="required">*</span></label>
@@ -800,34 +800,31 @@ document.getElementById('f-name-select').addEventListener('change', () => {
 });
 updateRoster();
 
-// ── 填報日期選單 ─────────────────────────────────────────
-(function initDateSelect() {
-  const sel = document.getElementById('f-date-select');
+// ── 填報日期輸入 ─────────────────────────────────────────
+(function initDateInput() {
+  const inp = document.getElementById('f-date-input');
   const hint = document.getElementById('date-hint');
+  if (!inp) return;
+  // 預設今天（台灣時區）
   const today = new Date();
-  for (let i = 0; i <= 6; i++) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const weekNames = ['日','一','二','三','四','五','六'];
-    const label = i === 0 ? `今天（${mm}/${dd} 週${weekNames[d.getDay()]}）`
-                : i === 1 ? `昨天（${mm}/${dd} 週${weekNames[d.getDay()]}）`
-                : `${mm}/${dd} 週${weekNames[d.getDay()]}（${i}天前）`;
-    const opt = document.createElement('option');
-    opt.value = `${yyyy}-${mm}-${dd}`;
-    opt.textContent = label;
-    sel.appendChild(opt);
-  }
-  sel.addEventListener('change', () => {
-    hint.style.display = sel.selectedIndex > 0 ? 'block' : 'none';
+  const yyyy = today.getFullYear();
+  const mm = String(today.getMonth() + 1).padStart(2, '0');
+  const dd = String(today.getDate()).padStart(2, '0');
+  const todayStr = `${yyyy}-${mm}-${dd}`;
+  inp.value = todayStr;
+  // 最早可選 30 天前，最晚今天
+  const minDate = new Date(today);
+  minDate.setDate(minDate.getDate() - 30);
+  inp.max = todayStr;
+  inp.min = `${minDate.getFullYear()}-${String(minDate.getMonth()+1).padStart(2,'0')}-${String(minDate.getDate()).padStart(2,'0')}`;
+  inp.addEventListener('change', () => {
+    hint.style.display = inp.value !== todayStr ? 'block' : 'none';
   });
 })();
 
 function getSubmitTimestamp() {
-  const sel = document.getElementById('f-date-select');
-  const val = sel.value; // 'YYYY-MM-DD'
+  const inp = document.getElementById('f-date-input');
+  const val = inp ? inp.value : '';
   if (!val) return Date.now();
   const [y, m, d] = val.split('-').map(Number);
   const now = new Date();
