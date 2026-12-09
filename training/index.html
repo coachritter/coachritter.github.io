@@ -172,6 +172,21 @@ function updateProgramFeedbackBadges(docs) {
 }
 
 // ══════════════════════════════════════════════════════════════════
+// 資料快取（TTL 60 秒，切 tab 不重複發 Firestore 請求）
+// ══════════════════════════════════════════════════════════════════
+const _cache = {};
+async function cachedDocs(key, queryFn, ttlMs = 60000) {
+  const now = Date.now();
+  if (_cache[key] && now - _cache[key].ts < ttlMs) return _cache[key].data;
+  const snap = await queryFn();
+  _cache[key] = { ts: now, data: snap };
+  return snap;
+}
+function invalidateCache(...keys) {
+  keys.forEach(k => { delete _cache[k]; });
+}
+
+// ══════════════════════════════════════════════════════════════════
 // 首頁（教練端）
 // ══════════════════════════════════════════════════════════════════
 async function renderHome() {
@@ -179,9 +194,9 @@ async function renderHome() {
   el.innerHTML = `<div class="loading">載入中…</div>`;
   try {
     const [exSnap, pgSnap, clSnap] = await Promise.all([
-      getDocs(collection(db, 'exercises')),
-      getDocs(collection(db, 'programs')),
-      getDocs(query(collection(db, 'clients'), where('role','==','client')))
+      cachedDocs('exercises', () => getDocs(collection(db, 'exercises'))),
+      cachedDocs('programs',  () => getDocs(collection(db, 'programs'))),
+      cachedDocs('clients',   () => getDocs(query(collection(db, 'clients'), where('role','==','client'))))
     ]);
     el.innerHTML = `
       <div class="stats-row">
@@ -380,8 +395,8 @@ async function renderPrograms() {
   el.innerHTML = `<div class="loading">載入中…</div>`;
   // 同步拉客戶清單，以便顯示名字
   const [pgSnap, clSnap] = await Promise.all([
-    getDocs(query(collection(db,'programs'), orderBy('createdAt','desc'))),
-    getDocs(query(collection(db,'clients'), where('role','==','client')))
+    cachedDocs('programs', () => getDocs(query(collection(db,'programs'), orderBy('createdAt','desc')))),
+    cachedDocs('clients',  () => getDocs(query(collection(db,'clients'), where('role','==','client'))))
   ]);
   const list = pgSnap.docs.map(d=>({id:d.id,...d.data()}));
   // uid → name map
@@ -444,6 +459,7 @@ window.deleteProgram = async (id, title) => {
   if (!confirm(`確定要刪除「${title}」？\n此動作無法復原。`)) return;
   try {
     await deleteDoc(doc(db, 'programs', id));
+    invalidateCache('programs');
     renderPrograms();
   } catch(e) {
     alert('刪除失敗：' + e.message);
@@ -515,9 +531,15 @@ async function renderFeedbackPage() {
         </div>
         <button class="btn-secondary btn-sm" onclick="markAllFeedbackRead()">全部標為已讀</button>
       </div>
-      <div id="fb-count" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+        <div id="fb-count" class="muted" style="font-size:12px;flex:1"></div>
+        <div class="fb-view-toggle">
+          <button id="fb-view-timeline" class="fb-view-btn active" onclick="setFbView('timeline')">時間軸</button>
+          <button id="fb-view-grouped" class="fb-view-btn" onclick="setFbView('grouped')">按客戶</button>
+        </div>
+      </div>
       <div id="feedback-list">
-        ${_allFeedback.map(f => renderFeedbackItem(f)).join('')}
+        ${renderFeedbackList(_allFeedback, 'timeline')}
       </div>`;
     updateFbCount(_allFeedback.length);
   } catch(e) {
@@ -536,8 +558,9 @@ window.applyFeedbackFilter = () => {
     if (read === 'read'   && !f.read)      return false;
     return true;
   });
+  const view = window._fbView || 'timeline';
   document.getElementById('feedback-list').innerHTML =
-    filtered.length ? filtered.map(f=>renderFeedbackItem(f)).join('') : '<p class="muted">沒有符合的回饋</p>';
+    filtered.length ? renderFeedbackList(filtered, view) : '<p class="muted">沒有符合的回饋</p>';
   updateFbCount(filtered.length, _allFeedback.length);
 };
 
@@ -549,22 +572,81 @@ function updateFbCount(shown, total) {
     : `共 ${shown} 筆`;
 }
 
-function renderFeedbackItem(f) {
+window._fbView = 'timeline';
+window.setFbView = (view) => {
+  window._fbView = view;
+  document.getElementById('fb-view-timeline')?.classList.toggle('active', view==='timeline');
+  document.getElementById('fb-view-grouped')?.classList.toggle('active', view==='grouped');
+  const client = document.getElementById('fb-filter-client')?.value || '';
+  const prog   = document.getElementById('fb-filter-prog')?.value || '';
+  const read   = document.getElementById('fb-filter-read')?.value || '';
+  const filtered = _allFeedback.filter(f => {
+    if (client && f.clientName !== client) return false;
+    if (prog   && f.programId  !== prog)  return false;
+    if (read === 'unread' && f.read)       return false;
+    if (read === 'read'   && !f.read)      return false;
+    return true;
+  });
+  document.getElementById('feedback-list').innerHTML = renderFeedbackList(filtered, view);
+  updateFbCount(filtered.length);
+};
+
+function renderFeedbackList(items, view) {
+  if (!items.length) return '<p class="muted">沒有符合的回饋</p>';
+  if (view === 'grouped') {
+    // 按客戶分組
+    const groups = {};
+    items.forEach(f => {
+      const k = f.clientName || '未知客戶';
+      if (!groups[k]) groups[k] = [];
+      groups[k].push(f);
+    });
+    return Object.entries(groups).map(([clientName, fbs]) => {
+      const unread = fbs.filter(f=>!f.read).length;
+      return `
+        <div class="fb-group">
+          <div class="fb-group-header">
+            <span class="fb-group-name">${esc(clientName)}</span>
+            <span class="fb-group-meta">${fbs.length} 筆${unread ? ` · <span style="color:var(--accent)">${unread} 未讀</span>` : ''}</span>
+          </div>
+          ${fbs.map(f=>renderFeedbackItem(f, true)).join('')}
+        </div>`;
+    }).join('');
+  }
+  return items.map(f=>renderFeedbackItem(f, false)).join('');
+}
+
+function renderFeedbackItem(f, hideClient=false) {
   const date = f.createdAt?.toDate ? f.createdAt.toDate().toLocaleDateString('zh-TW',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-  const locationStr = f.type==='program' ? '整張課表'
-    : f.type==='day' ? `W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`
-    : `W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1} ${f.blockLabel||''}${f.exerciseLabel||''}`;
+  // 位置標籤：依類型組合
+  const locParts = [];
+  if (f.type==='program') {
+    locParts.push('整張課表');
+  } else if (f.type==='day') {
+    locParts.push(`W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`);
+  } else {
+    locParts.push(`W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`);
+    if (f.blockLabel)    locParts.push(f.blockLabel);
+    if (f.exerciseLabel) locParts.push(f.exerciseLabel);
+  }
   const metrics = [];
   if (f.weight) metrics.push(`重量: ${f.weight}kg`);
   if (f.rpe) metrics.push(`RPE: ${f.rpe}`);
   return `
     <div class="fb-item${f.read?'':' fb-unread'}" data-fbid="${f.id}">
       <div class="fb-item-header">
-        <span class="fb-client">${esc(f.clientName||'客戶')}</span>
+        ${!hideClient ? `<span class="fb-client">${esc(f.clientName||'客戶')}</span>` : ''}
         <span class="fb-prog">${esc(f.programTitle||'')}</span>
-        <span class="fb-loc">${locationStr}</span>
         ${f.read?'':'<span class="fb-new-dot">NEW</span>'}
         <span class="fb-time">${date}</span>
+      </div>
+      <div class="fb-loc-bar">
+        ${locParts.map((p,i)=>i===0
+          ? `<span class="fb-loc-week">${esc(p)}</span>`
+          : i===locParts.length-1 && locParts.length>1
+            ? `<span class="fb-loc-exercise">📌 ${esc(p)}</span>`
+            : `<span class="fb-loc-block">${esc(p)}</span>`
+        ).join('<span class="fb-loc-sep">›</span>')}
       </div>
       ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
       ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
@@ -1174,6 +1256,7 @@ window.saveProgram = async (status) => {
       p.id = ref.id;
       currentProgram = p;
     }
+    invalidateCache('programs');
     alert(status==='published' ? '課表已發布！' : '草稿已儲存');
   } catch(e) { alert('儲存失敗：'+e.message); }
 };
@@ -1184,7 +1267,7 @@ window.saveProgram = async (status) => {
 async function renderClientMgmt() {
   const el = document.getElementById('client-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
-  const snap = await getDocs(query(collection(db,'clients'), where('role','==','client')));
+  const snap = await cachedDocs('clients', () => getDocs(query(collection(db,'clients'), where('role','==','client'))));
   const list = snap.docs.map(d=>({id:d.id,...d.data()}));
   el.innerHTML = `
     <div class="toolbar">
@@ -1265,6 +1348,7 @@ window.saveClientEdit = async (id) => {
   msg.textContent = '儲存中…';
   try {
     await updateDoc(doc(db, 'clients', id), { name, sport, note, updatedAt: serverTimestamp() });
+    invalidateCache('clients');
     closeModal('modal-exercise');
     renderClientsPage();
   } catch(e) {
@@ -1311,6 +1395,7 @@ window.createClient = async () => {
     document.getElementById('new-client-name').value = '';
     document.getElementById('new-client-email').value = '';
     document.getElementById('new-client-pw').value = '';
+    invalidateCache('clients');
     setTimeout(()=>{ hideAddClientForm(); renderClientMgmt(); }, 1200);
   } catch(e) {
     msg.style.color = 'var(--error,#EF4444)';
@@ -1326,6 +1411,7 @@ window.createClient = async () => {
 window.deleteClient = async (id, name) => {
   if (!confirm(`確定要刪除客戶「${name}」的 Firestore 資料？\n（Firebase Auth 帳號請自行於 Console 刪除）`)) return;
   await deleteDoc(doc(db,'clients',id));
+  invalidateCache('clients');
   renderClientMgmt();
 };
 
@@ -1360,6 +1446,7 @@ window.doAssign = async (clientId, programId) => {
     const data = snap.data()||{};
     const ids = [...new Set([...(data.clientIds||[]), clientId])];
     await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
+    invalidateCache('programs');
     closeModal('modal-exercise');
   } catch(e) {
     if (msg) msg.textContent = '指派失敗：' + e.message;
@@ -2376,12 +2463,29 @@ button:hover{opacity:.85}
 .fb-item{background:var(--card-bg);border:1px solid var(--border);border-radius:10px;
   padding:12px;margin-bottom:10px;transition:border-color .2s}
 .fb-item.fb-unread{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--card-bg))}
-.fb-item-header{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px}
+.fb-item-header{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:4px}
 .fb-client{font-weight:700;color:var(--fg)}
 .fb-prog{color:var(--fg2);font-size:13px}
-.fb-loc{background:var(--border);color:var(--fg2);padding:1px 7px;border-radius:4px;font-size:12px}
 .fb-new-dot{background:#e53;color:#fff;padding:1px 7px;border-radius:4px;font-size:11px;font-weight:700}
 .fb-time{color:var(--fg3);font-size:12px;margin-left:auto}
+/* 位置列 */
+.fb-loc-bar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:7px}
+.fb-loc-week{background:var(--bg3);color:var(--fg2);padding:2px 8px;border-radius:5px;font-size:12px;font-weight:600}
+.fb-loc-block{color:var(--fg3);font-size:12px}
+.fb-loc-exercise{background:color-mix(in srgb,var(--accent) 15%,var(--bg3));color:var(--accent);
+  padding:2px 8px;border-radius:5px;font-size:12px;font-weight:600}
+.fb-loc-sep{color:var(--fg3);font-size:11px}
+/* 分組 view */
+.fb-group{margin-bottom:16px}
+.fb-group-header{display:flex;align-items:center;gap:8px;padding:8px 4px 6px;
+  border-bottom:2px solid var(--border);margin-bottom:6px}
+.fb-group-name{font-weight:700;font-size:15px;color:var(--fg)}
+.fb-group-meta{font-size:12px;color:var(--fg3)}
+/* 切換按鈕 */
+.fb-view-toggle{display:flex;background:var(--bg3);border-radius:7px;padding:2px;gap:2px}
+.fb-view-btn{background:transparent;color:var(--fg2);border:none;padding:4px 12px;
+  border-radius:5px;font-size:12px;cursor:pointer;white-space:nowrap}
+.fb-view-btn.active{background:var(--accent);color:#fff;font-weight:600}
 .fb-metrics{font-size:13px;color:var(--accent);margin-bottom:4px;font-weight:600}
 .fb-content{font-size:14px;color:var(--fg);line-height:1.5}
 .btn-read{background:transparent;border:1px solid var(--fg3);color:var(--fg3);padding:2px 8px;
