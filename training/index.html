@@ -1338,12 +1338,13 @@ window.assignProgram = async (clientId) => {
     <div class="modal-box">
       <h3>指派課表</h3>
       <p>選擇要指派的課表：</p>
+      <div id="assign-msg" style="color:var(--accent);min-height:18px;font-size:13px"></div>
       <div style="max-height:300px;overflow-y:auto">
         ${list.map(p=>`
-          <div class="picker-item" onclick="doAssign('${clientId}','${p.id}');closeModal('modal-exercise')">
+          <button class="picker-item" onclick="doAssign('${clientId}','${p.id}')">
             <div class="picker-name">${esc(p.title||'(未命名)')}</div>
             <div class="picker-meta">${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}</div>
-          </div>`).join('')}
+          </button>`).join('')}
       </div>
       <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
     </div>`;
@@ -1351,12 +1352,18 @@ window.assignProgram = async (clientId) => {
 };
 
 window.doAssign = async (clientId, programId) => {
-  const ref = doc(db,'programs',programId);
-  const snap = await getDoc(ref);
-  const data = snap.data()||{};
-  const ids = [...new Set([...(data.clientIds||[]), clientId])];
-  await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
-  alert('已指派課表');
+  const msg = document.getElementById('assign-msg');
+  if (msg) msg.textContent = '指派中…';
+  try {
+    const ref = doc(db,'programs',programId);
+    const snap = await getDoc(ref);
+    const data = snap.data()||{};
+    const ids = [...new Set([...(data.clientIds||[]), clientId])];
+    await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
+    closeModal('modal-exercise');
+  } catch(e) {
+    if (msg) msg.textContent = '指派失敗：' + e.message;
+  }
 };
 
 // ══════════════════════════════════════════════════════════════════
@@ -2255,7 +2262,10 @@ button:hover{opacity:.85}
 .picker-top-row select{flex:0 0 130px}
 #picker-list{overflow-y:auto;padding:8px 0;flex:1}
 .picker-item{display:flex;align-items:center;justify-content:space-between;
-  padding:10px 16px;cursor:pointer;border-bottom:1px solid var(--border)}
+  padding:10px 16px;cursor:pointer;border-bottom:1px solid var(--border);
+  width:100%;background:transparent;color:inherit;font:inherit;text-align:left;
+  border-left:none;border-right:none;border-top:none;-webkit-tap-highlight-color:transparent;
+  touch-action:manipulation}
 .picker-item:hover{background:var(--bg3)}
 .picker-name{font-weight:500;font-size:14px}
 .picker-meta{display:flex;align-items:center;gap:6px}
