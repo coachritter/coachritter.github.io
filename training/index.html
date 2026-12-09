@@ -618,16 +618,19 @@ function renderFeedbackList(items, view) {
 
 function renderFeedbackItem(f, hideClient=false) {
   const date = f.createdAt?.toDate ? f.createdAt.toDate().toLocaleDateString('zh-TW',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-  // 位置標籤：依類型組合
+  // 位置標籤：用 locationLabel（Firestore 實際欄位名稱）
+  // locationLabel 範例: "整張課表" / "W1 D1" / "W1 D1" + "A區 仰臥推舉"
   const locParts = [];
   if (f.type==='program') {
     locParts.push('整張課表');
   } else if (f.type==='day') {
-    locParts.push(`W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`);
+    const weekDay = f.locationLabel || `W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`;
+    locParts.push(weekDay);
   } else {
-    locParts.push(`W${(f.weekIdx||0)+1} D${(f.dayIdx||0)+1}`);
-    if (f.blockLabel)    locParts.push(f.blockLabel);
-    if (f.exerciseLabel) locParts.push(f.exerciseLabel);
+    // exercise 類型：locationLabel = "W1 D1" 或 "A區 仰臥推舉" 之類
+    // 取 weekIdx/dayIdx 組週次，再取 locationLabel 當動作名稱
+    locParts.push(`W${(f.weekIdx!=null?f.weekIdx:0)+1} D${(f.dayIdx!=null?f.dayIdx:0)+1}`);
+    if (f.locationLabel) locParts.push(f.locationLabel);
   }
   const metrics = [];
   if (f.weight) metrics.push(`重量: ${f.weight}kg`);
