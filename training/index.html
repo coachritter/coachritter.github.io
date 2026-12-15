@@ -303,7 +303,7 @@ window.filterLibrary = () => {
             ${hasNotes?'':'<span class="no-notes-badge" title="尚無備註說明">待補</span>'}
           </div>
           <div class="ex-cat"><span class="cat-chip cat-${catClass(e.category)}">${esc(e.category)}</span></div>
-          ${e.youtubeUrl ? `<a class="ex-yt" href="${esc(e.youtubeUrl)}" target="_blank">▶ YouTube</a>` : ''}
+          ${e.youtubeUrl ? `<button type="button" class="ex-yt" data-url="${esc(e.youtubeUrl)}" data-name="${esc(e.name)}" onclick="openYT(this.dataset.url,this.dataset.name)">▶ YouTube</button>` : ''}
           ${hasNotes ? `<div class="ex-notes-preview">${esc(e.notes.slice(0,60))}${e.notes.length>60?'…':''}</div>` : ''}
           <div class="ex-actions">
             <button class="btn-sm" onclick='openExerciseModal(${JSON.stringify(e)})'>編輯</button>
@@ -1069,7 +1069,7 @@ function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
       <div class="ex-row-label">${label}</div>
       <div class="ex-row-name">
         ${esc(ex.name)}
-        ${ex.youtubeUrl ? `<a href="${esc(ex.youtubeUrl)}" target="_blank" class="yt-link">▶</a>` : ''}
+        ${ex.youtubeUrl ? `<button type="button" class="yt-link" data-url="${esc(ex.youtubeUrl)}" data-name="${esc(ex.name)}" onclick="openYT(this.dataset.url,this.dataset.name)">▶</button>` : ''}
       </div>
       <div class="ex-row-params">
         <input class="param-input" type="number" min="1" max="10" value="${ex.sets||3}"
@@ -2313,7 +2313,8 @@ button:hover{opacity:.85}
   padding:1px 6px;border-radius:10px;margin-left:2px}
 .lib-filter-label{display:flex;align-items:center;gap:4px;font-size:13px;
   color:var(--fg2);cursor:pointer;white-space:nowrap}
-.ex-yt{font-size:12px;color:var(--accent)}
+.ex-yt{font-size:12px;color:var(--accent);background:none;border:none;padding:4px 0;cursor:pointer;text-align:left;font-family:inherit;touch-action:manipulation}
+.yt-link{background:none;border:none;cursor:pointer;padding:4px 6px;touch-action:manipulation}
 .ex-actions{display:flex;gap:6px;margin-top:4px}
 .cat-chip{font-size:11px;padding:2px 8px;border-radius:20px;font-weight:600}
 .cat-warm{background:rgba(245,158,11,.15);color:#F59E0B}
