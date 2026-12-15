@@ -2659,7 +2659,13 @@ button:hover{opacity:.85}
   .editor-header{flex-direction:column;align-items:stretch}
   .editor-actions{justify-content:flex-end}
   .exercise-grid{grid-template-columns:1fr}
-  .ex-row{grid-template-columns:28px 1fr 32px}
+  .ex-row{grid-template-columns:28px minmax(0,1fr)}
+  .ex-row-params{flex-wrap:wrap}
+  .ex-row-notes,.ex-row-actions{grid-column:2;min-width:0}
+  .notes-input{width:100%;box-sizing:border-box}
+  .ex-row-actions{padding:4px 0 2px}
+  .btn-move{min-width:36px;min-height:32px}
+  .ex-remove{grid-row:auto;grid-column:auto;margin:0 0 0 auto}
 }
 </style>
 </head>
