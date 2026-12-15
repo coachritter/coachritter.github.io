@@ -1270,8 +1270,17 @@ window.saveProgram = async (status) => {
 async function renderClientMgmt() {
   const el = document.getElementById('client-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
-  const snap = await cachedDocs('clients', () => getDocs(query(collection(db,'clients'), where('role','==','client'))));
+  const [snap, pgSnap] = await Promise.all([
+    cachedDocs('clients',  () => getDocs(query(collection(db,'clients'), where('role','==','client')))),
+    cachedDocs('programs', () => getDocs(collection(db,'programs')))
+  ]);
   const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  // clientId → 已指派課表清單
+  const assignedMap = {};
+  pgSnap.docs.forEach(d => {
+    const p = {id:d.id,...d.data()};
+    (p.clientIds||[]).forEach(cid => { (assignedMap[cid] = assignedMap[cid] || []).push(p); });
+  });
   el.innerHTML = `
     <div class="toolbar">
       <button class="btn-primary" onclick="showAddClientForm()">＋ 新增客戶帳號</button>
@@ -1301,8 +1310,11 @@ async function renderClientMgmt() {
         <div>
           <div class="client-name">${esc(c.name||c.displayName||c.email||c.id)}</div>
           <div class="muted small">${esc(c.email||'')}</div>
+          <div class="assigned-list">${(assignedMap[c.id]||[]).length
+            ? (assignedMap[c.id]).map(p=>`<span class="assigned-chip${p.status==='published'?'':' draft'}" title="${p.status==='published'?'已發布':'草稿'}">${esc(p.title||'(未命名)')}<button class="chip-x" aria-label="取消指派" onclick="unassignProgram('${c.id}','${p.id}','${esc(p.title||'')}')">×</button></span>`).join('')
+            : '<span class="muted small">尚未指派課表</span>'}</div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-shrink:0">
           <button class="btn-sm" onclick="editClient('${c.id}','${esc(c.name||c.displayName||'')}','${esc(c.email||'')}','${esc(c.sport||'')}','${esc(c.note||'')}')">編輯</button>
           <button class="btn-sm" onclick="assignProgram('${c.id}')">指派課表</button>
           <button class="btn-sm btn-danger" onclick="deleteClient('${c.id}','${esc(c.name||c.email||c.id)}')">刪除</button>
@@ -1418,6 +1430,18 @@ window.deleteClient = async (id, name) => {
   renderClientMgmt();
 };
 
+window.unassignProgram = async (clientId, programId, title) => {
+  if (!confirm(`取消指派「${title}」？`)) return;
+  try {
+    const ref = doc(db,'programs',programId);
+    const snap = await getDoc(ref);
+    const ids = ((snap.data()||{}).clientIds||[]).filter(x=>x!==clientId);
+    await updateDoc(ref, {clientIds: ids});
+    invalidateCache('programs');
+    renderClientMgmt();
+  } catch(e) { alert('操作失敗：'+e.message); }
+};
+
 window.assignProgram = async (clientId) => {
   const snap = await getDocs(collection(db,'programs'));
   const list = snap.docs.map(d=>({id:d.id,...d.data()}));
@@ -1451,6 +1475,7 @@ window.doAssign = async (clientId, programId) => {
     await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
     invalidateCache('programs');
     closeModal('modal-exercise');
+    renderClientMgmt();
   } catch(e) {
     if (msg) msg.textContent = '指派失敗：' + e.message;
   }
@@ -2477,6 +2502,14 @@ button:hover{opacity:.85}
 .fb-loc-block{color:var(--fg3);font-size:12px}
 .fb-loc-exercise{background:color-mix(in srgb,var(--accent) 15%,var(--bg3));color:var(--accent);
   padding:2px 8px;border-radius:5px;font-size:12px;font-weight:600}
+.assigned-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.assigned-chip{display:inline-flex;align-items:center;gap:4px;background:color-mix(in srgb,var(--accent) 15%,var(--bg3));
+  color:var(--accent);padding:2px 4px 2px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.assigned-chip.draft{background:var(--bg3);color:var(--fg3)}
+.chip-x{background:transparent;border:none;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:2px 6px;
+  border-radius:50%;touch-action:manipulation}
+.chip-x:hover{background:rgba(255,255,255,.12)}
+.client-row{align-items:flex-start}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
