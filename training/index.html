@@ -1330,6 +1330,7 @@ window.saveProgram = async (status) => {
 // 客戶帳號管理
 // ══════════════════════════════════════════════════════════════════
 async function renderClientMgmt() {
+  window._clientDetailId = null;
   const el = document.getElementById('client-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
   const [snap, pgSnap] = await Promise.all([
@@ -1369,14 +1370,15 @@ async function renderClientMgmt() {
     <div class="client-list" id="client-list">` +
     (list.length ? list.map(c=>`
       <div class="client-row">
-        <div>
+        <div class="client-info" onclick="openClientDetail('${c.id}')" title="查看課表紀錄">
           <div class="client-name">${esc(c.name||c.displayName||c.email||c.id)}</div>
           <div class="muted small">${esc(c.email||'')}</div>
           <div class="assigned-list">${(assignedMap[c.id]||[]).length
-            ? (assignedMap[c.id]).map(p=>`<span class="assigned-chip${p.status==='published'?'':' draft'}" title="${p.status==='published'?'已發布':'草稿'}">${esc(p.title||'(未命名)')}<button class="chip-x" aria-label="取消指派" onclick="unassignProgram('${c.id}','${p.id}','${esc(p.title||'')}')">×</button></span>`).join('')
+            ? (assignedMap[c.id]).map(p=>`<span class="assigned-chip${p.status==='published'?'':' draft'}" title="${p.status==='published'?'已發布':'草稿'}">${esc(p.title||'(未命名)')}<button class="chip-x" aria-label="取消指派" onclick="event.stopPropagation();unassignProgram('${c.id}','${p.id}','${esc(p.title||'')}')">×</button></span>`).join('')
             : '<span class="muted small">尚未指派課表</span>'}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
+          <button class="btn-sm" onclick="openClientDetail('${c.id}')">課表紀錄</button>
           <button class="btn-sm" onclick="editClient('${c.id}','${esc(c.name||c.displayName||'')}','${esc(c.email||'')}','${esc(c.sport||'')}','${esc(c.note||'')}')">編輯</button>
           <button class="btn-sm" onclick="assignProgram('${c.id}')">指派課表</button>
           <button class="btn-sm btn-danger" onclick="deleteClient('${c.id}','${esc(c.name||c.email||c.id)}')">刪除</button>
@@ -1384,6 +1386,123 @@ async function renderClientMgmt() {
       </div>`).join('')
     : '<p class="muted">尚無客戶帳號</p>') + `</div>`;
 }
+
+// ══════════════════════════════════════════════════════════════════
+// 客戶課表紀錄（連貫性檢視）
+// ══════════════════════════════════════════════════════════════════
+function pgExercises(p) {
+  // 攤平成 name → 首次出現的參數；並計算總動作數
+  const map = new Map(); let total = 0;
+  (p.weeks||[]).forEach(w=>(w.days||[]).forEach(d=>(d.blocks||[]).forEach(b=>(b.exercises||[]).forEach(e=>{
+    total++;
+    if (e.name && !map.has(e.name)) map.set(e.name, {sets:e.sets, reps:e.reps, rpe:e.rpe, weight:e.weight});
+  }))));
+  return {map, total};
+}
+function pgParam(x) {
+  if (!x) return '—';
+  return `${x.sets||'?'}×${x.reps||'?'}${x.rpe?` RPE${x.rpe}`:''}${x.weight?` ${x.weight}kg`:''}`;
+}
+function pgTs(p) { return (p.assignedAt?.toMillis?.() ?? p.createdAt?.toMillis?.() ?? 0); }
+
+window.openClientDetail = async (cid) => {
+  window._clientDetailId = cid;
+  const el = document.getElementById('client-content');
+  el.innerHTML = `<div class="loading">載入中…</div>`;
+  try {
+    const [clSnap, pgSnap, fbSnap] = await Promise.all([
+      cachedDocs('clients',  () => getDocs(query(collection(db,'clients'), where('role','==','client')))),
+      cachedDocs('programs', () => getDocs(collection(db,'programs'))),
+      getDocs(query(collection(db,'feedback'), where('clientId','==',cid)))
+    ]);
+    const c = clSnap.docs.map(d=>({id:d.id,...d.data()})).find(x=>x.id===cid) || {id:cid};
+    const progs = pgSnap.docs.map(d=>({id:d.id,...d.data()}))
+      .filter(p=>(p.clientIds||[]).includes(cid)).sort((a,b)=>pgTs(a)-pgTs(b)); // 舊 → 新
+    const fbs = fbSnap.docs.map(d=>({id:d.id,...d.data()}));
+
+    // 回報完成度：依課表分組，記錄過的 (週,日,區,動作)
+    const doneKeys = {};
+    fbs.filter(f=>f.type==='exercise').forEach(f=>{
+      (doneKeys[f.programId] = doneKeys[f.programId] || new Set()).add(`${f.weekIdx}-${f.dayIdx}-${f.blockIdx}-${f.exerciseIdx}`);
+    });
+    const lastFb = fbs.reduce((m,f)=>Math.max(m, f.createdAt?.toMillis?.()??0), 0);
+    const unreplied = fbs.filter(f=>!f.coachReply && (f.content||f.weight||f.rpe)).length;
+    const unread = fbs.filter(f=>!f.read).length;
+    const daysAgo = lastFb ? Math.floor((Date.now()-lastFb)/86400000) : null;
+
+    const cards = progs.map((p,i)=>{
+      const prev = i>0 ? progs[i-1] : null;
+      const cur = pgExercises(p), pv = prev ? pgExercises(prev) : null;
+      // 與上一份比較
+      let cmp = '';
+      if (pv && pv.map.size) {
+        const kept=[], added=[], removed=[], changed=[];
+        cur.map.forEach((v,n)=>{
+          if (pv.map.has(n)) { kept.push(n); const o=pv.map.get(n); if (pgParam(o)!==pgParam(v)) changed.push([n,o,v]); }
+          else added.push(n);
+        });
+        pv.map.forEach((v,n)=>{ if (!cur.map.has(n)) removed.push(n); });
+        const pct = cur.map.size ? Math.round(kept.length/cur.map.size*100) : 0;
+        const gap = pgTs(p)&&pgTs(prev) ? Math.round((pgTs(p)-pgTs(prev))/86400000) : null;
+        cmp = `<div class="cd-cmp">
+          <div class="cd-cmp-sum">與上一份「${esc(prev.title||'')}」相比：
+            <b>延續 ${kept.length}/${cur.map.size} 個動作（${pct}%）</b>・新增 ${added.length}・移除 ${removed.length}・調整參數 ${changed.length}
+            ${gap!==null?`<span class="muted">・間隔 ${gap} 天</span>`:''}</div>
+          <details class="cd-det"><summary>查看細節</summary>
+            ${changed.length?`<div class="cd-sec"><b>參數調整</b>${changed.map(([n,o,v])=>`<div>${esc(n)}：${esc(pgParam(o))} → <b>${esc(pgParam(v))}</b></div>`).join('')}</div>`:''}
+            ${added.length?`<div class="cd-sec"><b>新增</b><div>${added.map(n=>`<span class="cd-tag cd-add">${esc(n)}</span>`).join('')}</div></div>`:''}
+            ${removed.length?`<div class="cd-sec"><b>移除</b><div>${removed.map(n=>`<span class="cd-tag cd-rm">${esc(n)}</span>`).join('')}</div></div>`:''}
+          </details></div>`;
+      } else if (!prev) {
+        cmp = `<div class="cd-cmp muted">第一份課表，無可比較對象</div>`;
+      }
+      // 每日完成度
+      const done = doneKeys[p.id] || new Set();
+      let doneTotal = 0;
+      const days = (p.weeks||[]).map((w,wi)=>(w.days||[]).map((d,di)=>{
+        let tot=0, ok=0;
+        (d.blocks||[]).forEach((b,bi)=>(b.exercises||[]).forEach((e,ei)=>{ tot++; if (done.has(`${wi}-${di}-${bi}-${ei}`)) ok++; }));
+        doneTotal += ok;
+        const cls = !tot ? 'cd-d-none' : ok===0 ? 'cd-d-0' : ok>=tot ? 'cd-d-full' : 'cd-d-part';
+        return `<span class="cd-day ${cls}" title="W${wi+1} D${di+1}：已記錄 ${ok}/${tot} 個動作">W${wi+1}D${di+1} <b>${ok}/${tot}</b></span>`;
+      }).join('')).join('');
+      const pctDone = cur.total ? Math.round(doneTotal/cur.total*100) : 0;
+      return `<div class="cd-card">
+        <div class="cd-head" onclick="openProgram('${p.id}')">
+          <div style="min-width:0;flex:1">
+            <div class="program-title">${esc(p.title||'(未命名)')}</div>
+            <div class="program-meta muted">指派 ${fmtDate(p.assignedAt)||fmtDate(p.createdAt)||'—'}・${(p.weeks||[]).length}週・${cur.total} 個動作</div>
+          </div>
+          ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+        </div>
+        <div class="cd-prog"><div class="cd-bar"><i style="width:${pctDone}%"></i></div><span>客戶已記錄 ${doneTotal}/${cur.total}（${pctDone}%）</span></div>
+        <div class="cd-days">${days||'<span class="muted small">尚無訓練日</span>'}</div>
+        ${cmp}
+      </div>`;
+    }).reverse().join(''); // 新 → 舊
+
+    el.innerHTML = `
+      <button class="btn-back" onclick="renderClientMgmt()">← 客戶列表</button>
+      <div class="cd-title">
+        <div style="min-width:0">
+          <h3 class="section-title" style="margin:0">${esc(c.name||c.email||cid)}</h3>
+          <div class="muted small">${esc(c.email||'')}${c.sport?`・${esc(c.sport)}`:''}</div>
+          ${c.note?`<div class="muted small" style="margin-top:4px;white-space:pre-wrap">${esc(c.note)}</div>`:''}
+        </div>
+        <button class="btn-primary btn-sm" onclick="assignProgram('${cid}')">＋ 指派課表</button>
+      </div>
+      <div class="cd-stats">
+        <div><b>${progs.length}</b><span>已指派課表</span></div>
+        <div><b>${daysAgo===null?'—':daysAgo===0?'今天':daysAgo+' 天前'}</b><span>最近回報</span></div>
+        <div><b>${unread}</b><span>未讀回饋</span></div>
+        <div><b>${unreplied}</b><span>待回覆</span></div>
+      </div>
+      ${daysAgo!==null && daysAgo>=7 ? `<div class="cd-warn">⚠️ 這位客戶已經 ${daysAgo} 天沒有新的回報</div>` : ''}
+      ${progs.length ? cards : '<p class="muted" style="margin-top:1rem">尚未指派任何課表</p>'}`;
+  } catch(e) {
+    el.innerHTML = `<button class="btn-back" onclick="renderClientMgmt()">← 客戶列表</button><p class="err">載入失敗：${esc(e.message||String(e))}</p>`;
+  }
+};
 
 window.editClient = (id, name, email, sport, note) => {
   const m = document.getElementById('modal-exercise');
@@ -1500,7 +1619,7 @@ window.unassignProgram = async (clientId, programId, title) => {
     const ids = ((snap.data()||{}).clientIds||[]).filter(x=>x!==clientId);
     await updateDoc(ref, {clientIds: ids});
     invalidateCache('programs');
-    renderClientMgmt();
+    window._clientDetailId ? openClientDetail(window._clientDetailId) : renderClientMgmt();
   } catch(e) { alert('操作失敗：'+e.message); }
 };
 
@@ -1537,7 +1656,7 @@ window.doAssign = async (clientId, programId) => {
     await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
     invalidateCache('programs');
     closeModal('modal-exercise');
-    renderClientMgmt();
+    window._clientDetailId ? openClientDetail(window._clientDetailId) : renderClientMgmt();
   } catch(e) {
     if (msg) msg.textContent = '指派失敗：' + e.message;
   }
@@ -2639,6 +2758,31 @@ button:hover{opacity:.85}
 .pg-filters .fb-filter{flex:1 1 140px;min-width:0}
 .pg-compact .program-preview{display:none}
 .pg-compact .program-card-header{padding-top:8px;padding-bottom:8px}
+/* 客戶課表紀錄 */
+.client-info{cursor:pointer;min-width:0;flex:1}
+.client-info:hover .client-name{color:var(--accent)}
+.cd-title{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:8px 0 12px}
+.cd-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.cd-stats div{background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:10px 6px;text-align:center}
+.cd-stats b{display:block;font-size:17px;color:var(--fg)}
+.cd-stats span{font-size:11px;color:var(--fg3)}
+.cd-warn{background:rgba(245,166,35,.12);color:#f5a623;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:12px}
+.cd-card{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.cd-head{display:flex;align-items:center;gap:8px;cursor:pointer}
+.cd-prog{display:flex;align-items:center;gap:8px;margin:10px 0 6px;font-size:12px;color:var(--fg2)}
+.cd-bar{flex:0 0 90px;height:6px;background:var(--bg3);border-radius:3px;overflow:hidden}
+.cd-bar i{display:block;height:100%;background:var(--accent)}
+.cd-days{display:flex;flex-wrap:wrap;gap:6px}
+.cd-day{font-size:11px;padding:2px 8px;border-radius:5px;background:var(--bg3);color:var(--fg2)}
+.cd-d-full{background:rgba(46,204,113,.18);color:#2ecc71}
+.cd-d-part{background:rgba(245,166,35,.16);color:#f5a623}
+.cd-cmp{margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);font-size:12px;color:var(--fg2);line-height:1.6}
+.cd-det summary{cursor:pointer;color:var(--accent);margin-top:2px}
+.cd-sec{margin-top:6px}
+.cd-sec>b{display:block;color:var(--fg);margin-bottom:2px}
+.cd-tag{display:inline-block;padding:1px 8px;border-radius:5px;margin:2px 4px 2px 0;background:var(--bg3)}
+.cd-add{color:#2ecc71}.cd-rm{color:#e55}
+@media(max-width:480px){.cd-stats{grid-template-columns:repeat(2,1fr)}.cd-title{flex-direction:column}}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
