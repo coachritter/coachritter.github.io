@@ -403,12 +403,40 @@ async function renderPrograms() {
   const clientMap = {};
   clSnap.docs.forEach(d => { clientMap[d.id] = d.data().name || d.data().email || d.id; });
 
+  // 篩選用客戶選項（只列出有被指派課表的客戶）
+  const usedClients = [...new Set(list.flatMap(p=>p.clientIds||[]))]
+    .map(id=>({id,name:clientMap[id]||id})).sort((a,b)=>a.name.localeCompare(b.name,'zh-TW'));
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('pgView')||'{}'); } catch(_) {}
+  const sel = (v,cur)=> v===cur?' selected':'';
   el.innerHTML = `
     <div class="toolbar">
       <button class="btn-primary" onclick="goNewProgram()">＋ 新增課表</button>
-      <input class="search-input" placeholder="搜尋課表…" oninput="filterPrograms(this.value)">
+      <input id="pg-search" class="search-input" placeholder="搜尋課表或客戶名稱…" oninput="applyProgramView()">
     </div>
-    <div id="program-list">` +
+    <div class="pg-filters">
+      <select id="pg-client" class="fb-filter" onchange="applyProgramView()">
+        <option value="">所有客戶</option>
+        ${usedClients.map(c=>`<option value="${c.id}"${sel(c.id,saved.client)}>${esc(c.name)}</option>`).join('')}
+        <option value="__none"${sel('__none',saved.client)}>尚未指派</option>
+      </select>
+      <select id="pg-status" class="fb-filter" onchange="applyProgramView()">
+        <option value="">全部狀態</option>
+        <option value="published"${sel('published',saved.status)}>已發布</option>
+        <option value="draft"${sel('draft',saved.status)}>草稿</option>
+      </select>
+      <select id="pg-sort" class="fb-filter" onchange="applyProgramView()">
+        <option value="created"${sel('created',saved.sort)}>最新建立</option>
+        <option value="assigned"${sel('assigned',saved.sort)}>最近指派</option>
+        <option value="name"${sel('name',saved.sort)}>名稱排序</option>
+      </select>
+      <div class="fb-view-toggle">
+        <button id="pg-v-full" class="fb-view-btn" onclick="setProgramDensity('full')">詳細</button>
+        <button id="pg-v-compact" class="fb-view-btn" onclick="setProgramDensity('compact')">精簡</button>
+      </div>
+    </div>
+    <div id="pg-count" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+    <div id="program-list" class="${saved.density==='compact'?'pg-compact':''}">` +
     (list.length ? list.map(p=>{
       const weeks = p.weeks||[];
       const clientIds = p.clientIds||[];
@@ -428,7 +456,10 @@ async function renderPrograms() {
         return `<div class="preview-week"><span class="preview-wlabel">W${wi+1}</span>${dayBadges||'<span class="muted" style="font-size:11px">無訓練日</span>'}</div>`;
       }).join('') || '<span class="muted" style="font-size:11px">尚無內容</span>';
       return `
-      <div class="program-card">
+      <div class="program-card" data-title="${esc((p.title||'').toLowerCase())}"
+        data-clients="${esc(clientNames.join(' ').toLowerCase())}" data-cids="${esc(clientIds.join(','))}"
+        data-status="${p.status==='published'?'published':'draft'}"
+        data-created="${p.createdAt?.toMillis?.()??0}" data-assigned="${p.assignedAt?.toMillis?.()??0}">
         <div class="program-card-header" onclick="openProgram('${p.id}')">
           <div style="min-width:0;flex:1">
             <div class="program-title">${esc(p.title||'(未命名)')}</div>
@@ -446,14 +477,45 @@ async function renderPrograms() {
       </div>`;
     }).join('')
     : '<p class="muted">尚無課表</p>') + `</div>`;
+  applyProgramView();
 }
 
-window.filterPrograms = (q) => {
-  document.querySelectorAll('.program-card').forEach(el => {
-    const t = el.querySelector('.program-title')?.textContent.toLowerCase()||'';
-    el.style.display = t.includes(q.toLowerCase()) ? '' : 'none';
+// 課表列表：搜尋 / 客戶 / 狀態 / 排序 / 密度（選擇會記住）
+window.applyProgramView = () => {
+  const q = (document.getElementById('pg-search')?.value||'').trim().toLowerCase();
+  const client = document.getElementById('pg-client')?.value || '';
+  const status = document.getElementById('pg-status')?.value || '';
+  const sort   = document.getElementById('pg-sort')?.value || 'created';
+  const listEl = document.getElementById('program-list');
+  if (!listEl) return;
+  const cards = [...listEl.querySelectorAll('.program-card')];
+  let shown = 0;
+  cards.forEach(c => {
+    const d = c.dataset;
+    const ids = d.cids ? d.cids.split(',') : [];
+    const ok = (!q || d.title.includes(q) || d.clients.includes(q))
+      && (!client || (client==='__none' ? !ids.length : ids.includes(client)))
+      && (!status || d.status===status);
+    c.style.display = ok ? '' : 'none';
+    if (ok) shown++;
   });
+  const key = {created:c=>-c.dataset.created, assigned:c=>-c.dataset.assigned};
+  cards.sort(sort==='name'
+    ? (a,b)=>a.dataset.title.localeCompare(b.dataset.title,'zh-TW')
+    : (a,b)=>key[sort](a)-key[sort](b)
+  ).forEach(c=>listEl.appendChild(c));
+  const cnt = document.getElementById('pg-count');
+  if (cnt) cnt.textContent = cards.length ? `顯示 ${shown} / ${cards.length} 張課表` : '';
+  const dens = listEl.classList.contains('pg-compact') ? 'compact' : 'full';
+  document.getElementById('pg-v-full')?.classList.toggle('active', dens==='full');
+  document.getElementById('pg-v-compact')?.classList.toggle('active', dens==='compact');
+  try { localStorage.setItem('pgView', JSON.stringify({client, status, sort, density:dens})); } catch(_) {}
 };
+window.setProgramDensity = (mode) => {
+  document.getElementById('program-list')?.classList.toggle('pg-compact', mode==='compact');
+  applyProgramView();
+};
+window.filterPrograms = () => applyProgramView();
 
 window.deleteProgram = async (id, title) => {
   if (!confirm(`確定要刪除「${title}」？\n此動作無法復原。`)) return;
@@ -2572,6 +2634,11 @@ button:hover{opacity:.85}
 .my-fb-more[open] summary{margin-bottom:6px}
 .my-fb-more .my-fb-item{margin-bottom:6px}
 .my-fb-err{background:rgba(229,85,51,.12);color:#e55;border-radius:8px;padding:8px 10px;font-size:12px;margin-bottom:8px}
+/* 課表列表篩選列 */
+.pg-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.pg-filters .fb-filter{flex:1 1 140px;min-width:0}
+.pg-compact .program-preview{display:none}
+.pg-compact .program-card-header{padding-top:8px;padding-bottom:8px}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
