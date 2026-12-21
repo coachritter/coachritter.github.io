@@ -468,6 +468,7 @@ async function renderPrograms() {
           </div>
           <div class="program-row-right">
             ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+            <button class="btn-sm btn-assign" onclick="event.stopPropagation();assignToClients('${p.id}')">指派</button>
             <button class="btn-sm btn-copy" onclick="event.stopPropagation();duplicateProgram('${p.id}','${esc(p.title||'此課表')}')">複製</button>
             <button class="btn-sm btn-danger" onclick="event.stopPropagation();deleteProgram('${p.id}','${esc(p.title||'此課表')}')">刪除</button>
             <button class="btn-sm btn-fb" onclick="event.stopPropagation();viewProgramFeedback('${p.id}','${esc(p.title||'此課表')}')">回饋 <span class="prog-fb-badge hidden" data-pid="${p.id}">0</span></button>
@@ -515,6 +516,66 @@ window.setProgramDensity = (mode) => {
   document.getElementById('program-list')?.classList.toggle('pg-compact', mode==='compact');
   applyProgramView();
 };
+// 課表管理端：指派（勾選客戶，可多選；取消勾選即取消指派）
+window.assignToClients = async (programId) => {
+  const m = document.getElementById('modal-exercise');
+  m.classList.remove('hidden');
+  m.innerHTML = `<div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+    <div class="modal-box"><div class="loading">載入中…</div></div>`;
+  try {
+    const [pSnap, clSnap] = await Promise.all([
+      getDoc(doc(db,'programs',programId)),
+      getDocs(query(collection(db,'clients'), where('role','==','client')))
+    ]);
+    const prog = pSnap.data() || {};
+    const current = new Set(prog.clientIds||[]);
+    const clients = clSnap.docs.map(d=>({id:d.id,...d.data()}))
+      .sort((a,b)=>(a.name||a.email||'').localeCompare(b.name||b.email||'','zh-TW'));
+    m.innerHTML = `
+      <div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+      <div class="modal-box" style="max-width:420px">
+        <h3>指派課表</h3>
+        <p class="muted small" style="margin:0">${esc(prog.title||'(未命名)')}・勾選要指派的客戶，取消勾選即取消指派</p>
+        ${prog.status==='published' ? '' : '<p class="cd-warn" style="margin:0">此課表是草稿，客戶要等你發布後才看得到</p>'}
+        <div id="assign-clients-list" style="max-height:300px;overflow-y:auto">
+          ${clients.length ? clients.map(c=>`
+            <label class="assign-row">
+              <input type="checkbox" value="${c.id}" ${current.has(c.id)?'checked':''}>
+              <span>${esc(c.name||c.displayName||c.email||c.id)}</span>
+            </label>`).join('') : '<p class="muted">尚無客戶帳號</p>'}
+        </div>
+        <p id="assign-clients-msg" class="muted" style="min-height:18px;margin:0"></p>
+        <div style="display:flex;gap:8px">
+          <button class="btn-primary" onclick="saveProgramAssignment('${programId}')">儲存</button>
+          <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
+        </div>
+      </div>`;
+    m.dataset.orig = JSON.stringify([...current]);
+  } catch(e) {
+    m.innerHTML = `<div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+      <div class="modal-box"><p class="err">載入失敗：${esc(e.message||String(e))}</p>
+      <button class="btn-secondary" onclick="closeModal('modal-exercise')">關閉</button></div>`;
+  }
+};
+window.saveProgramAssignment = async (programId) => {
+  const msg = document.getElementById('assign-clients-msg');
+  const m = document.getElementById('modal-exercise');
+  const selected = [...document.querySelectorAll('#assign-clients-list input:checked')].map(i=>i.value);
+  let orig = []; try { orig = JSON.parse(m.dataset.orig||'[]'); } catch(_) {}
+  const added = selected.filter(x=>!orig.includes(x));
+  if (msg) msg.textContent = '儲存中…';
+  try {
+    const upd = {clientIds: selected};
+    if (added.length) upd.assignedAt = serverTimestamp();
+    await updateDoc(doc(db,'programs',programId), upd);
+    invalidateCache('programs');
+    closeModal('modal-exercise');
+    renderPrograms();
+  } catch(e) {
+    if (msg) msg.textContent = '儲存失敗：' + e.message;
+  }
+};
+
 window.filterPrograms = () => applyProgramView();
 
 window.deleteProgram = async (id, title) => {
@@ -2824,6 +2885,8 @@ button:hover{opacity:.85}
 .cd-tag{display:inline-block;padding:1px 8px;border-radius:5px;margin:2px 4px 2px 0;background:var(--bg3)}
 .cd-add{color:#2ecc71}.cd-rm{color:#e55}
 @media(max-width:480px){.cd-stats{grid-template-columns:repeat(2,1fr)}.cd-title{flex-direction:column}}
+.assign-row{display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px solid var(--border);cursor:pointer;font-size:14px}
+.assign-row input{width:18px;height:18px;flex-shrink:0;accent-color:var(--accent)}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
