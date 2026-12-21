@@ -1474,6 +1474,7 @@ window.openClientDetail = async (cid) => {
             <div class="program-meta muted">指派 ${fmtDate(p.assignedAt)||fmtDate(p.createdAt)||'—'}・${(p.weeks||[]).length}週・${cur.total} 個動作</div>
           </div>
           ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
+          <button class="btn-sm btn-copy" onclick="event.stopPropagation();copyAsNextPeriod('${p.id}','${cid}')">複製為下一期</button>
         </div>
         <div class="cd-prog"><div class="cd-bar"><i style="width:${pctDone}%"></i></div><span>客戶已記錄 ${doneTotal}/${cur.total}（${pctDone}%）</span></div>
         <div class="cd-days">${days||'<span class="muted small">尚無訓練日</span>'}</div>
@@ -1501,6 +1502,46 @@ window.openClientDetail = async (cid) => {
       ${progs.length ? cards : '<p class="muted" style="margin-top:1rem">尚未指派任何課表</p>'}`;
   } catch(e) {
     el.innerHTML = `<button class="btn-back" onclick="renderClientMgmt()">← 客戶列表</button><p class="err">載入失敗：${esc(e.message||String(e))}</p>`;
+  }
+};
+
+// 複製為下一期：複製課表內容、日期標題 +7 天、自動指派給同一位客戶（草稿）
+function nextPeriodTitle(title, baseMs) {
+  const t = String(title||'');
+  const m = t.match(/^(\d{1,2})\/(\d{1,2})/);
+  if (m) {
+    const y = new Date(baseMs||Date.now()).getFullYear();
+    const d = new Date(y, Number(m[1])-1, Number(m[2]));
+    d.setDate(d.getDate()+7);
+    return `${d.getMonth()+1}/${d.getDate()}` + t.slice(m[0].length);
+  }
+  const n = t.match(/(\d+)(?!.*\d)/);
+  if (n) return t.slice(0,n.index) + (Number(n[1])+1) + t.slice(n.index+n[1].length);
+  return `${t} (下一期)`;
+}
+window.copyAsNextPeriod = async (programId, clientId) => {
+  try {
+    const snap = await getDoc(doc(db,'programs',programId));
+    if (!snap.exists()) { alert('找不到原始課表'); return; }
+    const data = snap.data();
+    const suggested = nextPeriodTitle(data.title, data.createdAt?.toMillis?.());
+    const title = prompt('下一期課表名稱（可修改）：', suggested);
+    if (title === null) return;
+    const newRef = await addDoc(collection(db,'programs'), {
+      title: title.trim() || suggested,
+      status: 'draft',
+      weeks: JSON.parse(JSON.stringify(data.weeks||[])),
+      clientIds: [clientId],
+      assignedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    invalidateCache('programs');
+    showPage('editor');
+    loadProgramForEdit(newRef.id);
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+  } catch(e) {
+    alert('複製失敗：' + e.message);
   }
 };
 
