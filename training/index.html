@@ -1515,6 +1515,48 @@ function renderClientProgramView(p) {
   const el = document.getElementById('view-content');
   const weeks = p.weeks||[];
   let curW = 0, curD = 0;
+  let myFb = [], fbErr = '';
+
+  // 載入此客戶在這張課表的所有回饋（含教練回覆）
+  async function loadMyFb() {
+    try {
+      const q = query(collection(db,'feedback'),
+        where('clientId','==',currentUser.uid), where('programId','==',p.id));
+      const s = await getDocs(q);
+      myFb = s.docs.map(d=>({id:d.id,...d.data()}))
+        .sort((a,b)=>(b.createdAt?.toMillis?.()??0)-(a.createdAt?.toMillis?.()??0));
+      fbErr = '';
+    } catch(e) { fbErr = e.message || String(e); }
+  }
+  function fbTime(f) {
+    const d = f.createdAt?.toDate?.();
+    return d ? `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : '';
+  }
+  function fbOne(f) {
+    const m = [];
+    if (f.weight) m.push(`${f.weight}kg`);
+    if (f.rpe) m.push(`RPE ${f.rpe}`);
+    return `<div class="my-fb-item">
+      <div class="my-fb-head"><span>我的記錄</span><span class="my-fb-time">${fbTime(f)}</span></div>
+      ${m.length ? `<div class="my-fb-metrics">${m.join('・')}</div>` : ''}
+      ${f.content ? `<div class="my-fb-text">${esc(f.content)}</div>` : ''}
+      ${f.coachReply ? `<div class="my-fb-reply"><span class="my-fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
+    </div>`;
+  }
+  function fbList(list) {
+    if (fbErr) return '';
+    if (!list.length) return '';
+    const head = list.slice(0,2).map(fbOne).join('');
+    const rest = list.slice(2);
+    return `<div class="my-fb">${head}${rest.length ? `<details class="my-fb-more"><summary>查看更早 ${rest.length} 筆</summary>${rest.map(fbOne).join('')}</details>` : ''}</div>`;
+  }
+  const fbFor = (type, w, d, b, e) => myFb.filter(f => f.type===type
+    && (type==='program' || (f.weekIdx===w && f.dayIdx===d))
+    && (type!=='exercise' || (f.blockIdx===b && f.exerciseIdx===e)));
+  window._refreshMyFb = async () => {
+    const y = window.scrollY;
+    await loadMyFb(); renderCurrent(); window.scrollTo(0,y);
+  };
 
   function renderCurrent() {
     const week = weeks[curW];
@@ -1528,6 +1570,8 @@ function renderClientProgramView(p) {
         <button class="btn-fb-trigger" id="btn-toggle-progress" onclick="toggleProgressCharts('${p.id}')">📈 我的進度</button>
         <button class="btn-fb-trigger" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',null,null,null,null,'program','整張課表')">💬 課表回饋</button>
       </div>
+      ${fbErr ? `<div class="my-fb-err">回饋載入失敗：${esc(fbErr)}</div>` : ''}
+      ${fbList(fbFor('program'))}
       <div id="progress-charts-container" class="hidden" style="margin-bottom:16px"></div>
       <div class="week-tabs">
         ${weeks.map((w,i)=>`<button class="week-tab${i===curW?' active':''}" onclick="cw=${i};cd=0;render()"}>W${w.weekNum||i+1}</button>`).join('')}
@@ -1539,6 +1583,7 @@ function renderClientProgramView(p) {
       <div style="text-align:right;margin:4px 0 8px">
         <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},null,null,'day','W${(week?.weekNum||curW+1)} D${(day?.dayNum||curD+1)}')">💬 本日回饋</button>
       </div>
+      ${fbList(fbFor('day',curW,curD))}
       ${blocks.map((b,bIdx)=>`
         <div class="block client-block">
           <div class="block-header"><span class="block-label">${esc(b.blockLabel||String.fromCharCode(65+bIdx))}區</span></div>
@@ -1557,6 +1602,7 @@ function renderClientProgramView(p) {
               <div class="ex-client-record">
                 <button class="btn-fb-trigger btn-sm" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',${curW},${curD},${bIdx},${eIdx},'exercise','${idx} ${esc(ex.name)}')">📝 記錄</button>
               </div>
+              ${fbList(fbFor('exercise',curW,curD,bIdx,eIdx))}
             </div>`;}).join('')}
         </div>`).join('')}`;
   }
@@ -1565,6 +1611,7 @@ function renderClientProgramView(p) {
   window.cw = curW; window.cd = curD;
   window.render = () => { curW = window.cw; curD = window.cd; renderCurrent(); };
   renderCurrent();
+  loadMyFb().then(renderCurrent);
 }
 
 // ── YouTube Bottom Sheet ──────────────────────────────────────
@@ -1702,6 +1749,7 @@ window.submitFeedback = async () => {
     };
     await addDoc(collection(db,'feedback'), payload);
     closeFeedbackModal();
+    if (window._refreshMyFb) window._refreshMyFb();
     // 顯示成功提示
     const toast = document.getElementById('fb-toast');
     toast.classList.remove('hidden');
@@ -2511,6 +2559,19 @@ button:hover{opacity:.85}
   border-radius:50%;touch-action:manipulation}
 .chip-x:hover{background:rgba(255,255,255,.12)}
 .client-row{align-items:flex-start}
+/* 客戶端：自己的回饋與教練回覆 */
+.my-fb{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.my-fb-item{background:var(--bg3);border-radius:8px;padding:8px 10px;font-size:13px}
+.my-fb-head{display:flex;justify-content:space-between;color:var(--fg3);font-size:11px;font-weight:600;margin-bottom:2px}
+.my-fb-metrics{color:var(--accent);font-weight:600}
+.my-fb-text{color:var(--fg);line-height:1.5;margin-top:2px;white-space:pre-wrap;word-break:break-word}
+.my-fb-reply{margin-top:6px;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--bg3));
+  border-radius:0 6px 6px 0;padding:6px 10px;color:var(--fg);line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.my-fb-reply-label{display:block;font-size:11px;font-weight:700;color:var(--accent);margin-bottom:2px}
+.my-fb-more summary{cursor:pointer;color:var(--fg3);font-size:12px;padding:4px 0}
+.my-fb-more[open] summary{margin-bottom:6px}
+.my-fb-more .my-fb-item{margin-bottom:6px}
+.my-fb-err{background:rgba(229,85,51,.12);color:#e55;border-radius:8px;padding:8px 10px;font-size:12px;margin-bottom:8px}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
