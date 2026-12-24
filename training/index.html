@@ -463,7 +463,7 @@ async function renderPrograms() {
         <div class="program-card-header" onclick="openProgram('${p.id}')">
           <div style="min-width:0;flex:1">
             <div class="program-title">${esc(p.title||'(未命名)')}</div>
-            <div class="program-meta muted">${weeks.length}週${fmtDate(p.createdAt)?` ・ 建立 ${fmtDate(p.createdAt)}`:''}</div>
+            <div class="program-meta muted">${weeks.length}週${fmtDate(p.createdAt)?` ・ 建立 ${fmtDate(p.createdAt)}`:''}${(()=>{const n=findMissingReps(p).length;return n?` <span class="badge-warn" title="有動作尚未填寫次數">⚠ ${n} 個動作未填次數</span>`:'';})()}</div>
             <div class="program-clients">${clientStr}${fmtDate(p.assignedAt)?`<span class="meta-date" style="margin-left:6px">指派 ${fmtDate(p.assignedAt)}</span>`:''}</div>
           </div>
           <div class="program-row-right">
@@ -537,6 +537,7 @@ window.assignToClients = async (programId) => {
         <h3>指派課表</h3>
         <p class="muted small" style="margin:0">${esc(prog.title||'(未命名)')}・勾選要指派的客戶，取消勾選即取消指派</p>
         ${prog.status==='published' ? '' : '<p class="cd-warn" style="margin:0">此課表是草稿，客戶要等你發布後才看得到</p>'}
+        ${findMissingReps(prog).length ? `<p class="cd-warn" style="margin:0;color:#e55;background:rgba(229,85,51,.12)">⚠ 有 ${findMissingReps(prog).length} 個動作還沒填「次數」${prog.status==='published'?'，補齊前無法新增指派':'，發布前需補齊'}</p>` : ''}
         <div id="assign-clients-list" style="max-height:300px;overflow-y:auto">
           ${clients.length ? clients.map(c=>`
             <label class="assign-row">
@@ -565,6 +566,14 @@ window.saveProgramAssignment = async (programId) => {
   const added = selected.filter(x=>!orig.includes(x));
   if (msg) msg.textContent = '儲存中…';
   try {
+    if (added.length) {
+      const cur = (await getDoc(doc(db,'programs',programId))).data() || {};
+      const miss = findMissingReps(cur);
+      if (cur.status==='published' && miss.length) {
+        if (msg) { msg.style.color = '#e55'; msg.textContent = `無法指派：還有 ${miss.length} 個動作沒填次數（${miss[0].label}…）。請先到編輯器補齊再發布。`; }
+        return;
+      }
+    }
     const upd = {clientIds: selected};
     if (added.length) upd.assignedAt = serverTimestamp();
     await updateDoc(doc(db,'programs',programId), upd);
@@ -914,6 +923,38 @@ async function loadProgramForEdit(id) {
   renderEditor();
 }
 
+// ── 防呆：次數(reps)必填檢查 ─────────────────────────────────────
+function findMissingReps(p) {
+  const out = [];
+  (p.weeks||[]).forEach((w,wi)=>(w.days||[]).forEach((d,di)=>(d.blocks||[]).forEach((b,bi)=>(b.exercises||[]).forEach((e,ei)=>{
+    if (!String(e.reps??'').trim()) {
+      out.push({w:wi,d:di,b:bi,e:ei,
+        label:`W${wi+1} D${di+1} ${(b.blockLabel||String.fromCharCode(65+bi))}${ei+1} ${e.name||''}`.trim()});
+    }
+  }))));
+  return out;
+}
+function missingText(list, max=8) {
+  return list.slice(0,max).map(m=>'• '+m.label).join('\n') + (list.length>max ? `\n…還有 ${list.length-max} 個` : '');
+}
+function jumpToMissing(m) {
+  if (!currentProgram) return;
+  activeWeekIdx = m.w; activeDayIdx = m.d;
+  renderWeekTabs(currentProgram.weeks||[]);
+  renderWeekContent(currentProgram.weeks[m.w], m.w);
+  setTimeout(()=>{
+    const inp = document.querySelector(`[data-reps-key="${m.w}-${m.d}-${m.b}-${m.e}"]`);
+    if (inp) { inp.scrollIntoView({block:'center',behavior:'smooth'}); inp.focus(); }
+  }, 60);
+}
+window.refreshEditorTabs = () => {
+  if (!currentProgram) return;
+  const weeks = currentProgram.weeks||[];
+  renderWeekTabs(weeks);
+  const days = weeks[activeWeekIdx]?.days;
+  if (days && document.getElementById('day-tabs')) renderDayTabs(days, activeWeekIdx);
+};
+
 function renderEditor() {
   const el = document.getElementById('editor-content');
   const p  = currentProgram || { title:'', status:'draft', weeks:[], clientIds:[] };
@@ -1105,7 +1146,7 @@ function renderOverview() {
 function renderWeekTabs(weeks) {
   const el = document.getElementById('week-tabs');
   el.innerHTML = weeks.map((w,i)=>`
-    <button class="week-tab${i===activeWeekIdx?' active':''}" onclick="switchWeek(${i})">W${w.weekNum||i+1}</button>
+    <button class="week-tab${i===activeWeekIdx?' active':''}" onclick="switchWeek(${i})">W${w.weekNum||i+1}${findMissingReps({weeks:[w]}).length?' <span class="tab-warn" title="有動作未填次數">⚠</span>':''}</button>
   `).join('') || '';
 }
 
@@ -1132,7 +1173,7 @@ function renderWeekContent(week, wIdx) {
 function renderDayTabs(days, wIdx) {
   const el = document.getElementById('day-tabs');
   el.innerHTML = days.map((d,i)=>`
-    <button class="day-tab${i===activeDayIdx?' active':''}" onclick="switchDay(${wIdx},${i})">D${d.dayNum||i+1}</button>
+    <button class="day-tab${i===activeDayIdx?' active':''}" onclick="switchDay(${wIdx},${i})">D${d.dayNum||i+1}${findMissingReps({weeks:[{days:[d]}]}).length?' <span class="tab-warn" title="有動作未填次數">⚠</span>':''}</button>
   `).join('');
 }
 
@@ -1198,8 +1239,9 @@ function renderExerciseRow(ex, wIdx, dIdx, bIdx, eIdx) {
         <input class="param-input" type="number" min="1" max="10" value="${ex.sets||3}"
           onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'sets',this.value);calcVolume(this)" placeholder="組">
         <span class="param-sep">×</span>
-        <input class="param-input wide" value="${esc(ex.reps||'')}"
-          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'reps',this.value);calcVolume(this)" placeholder="次數">
+        <input class="param-input wide${String(ex.reps??'').trim()?'':' param-missing'}" data-reps-key="${wIdx}-${dIdx}-${bIdx}-${eIdx}" value="${esc(ex.reps||'')}"
+          oninput="this.classList.toggle('param-missing',!this.value.trim())"
+          onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'reps',this.value);calcVolume(this);refreshEditorTabs()" placeholder="次數 *">
         <span class="param-sep">RPE</span>
         <input class="param-input" type="number" min="1" max="10" step="0.5" value="${ex.rpe||''}"
           onchange="updateExParam(${wIdx},${dIdx},${bIdx},${eIdx},'rpe',this.value)" placeholder="8">
@@ -1369,6 +1411,14 @@ window.updateExParam = (wIdx, dIdx, bIdx, eIdx, field, val) => {
 
 // 儲存課表
 window.saveProgram = async (status) => {
+  if (status==='published') {
+    const miss = findMissingReps(currentProgram || {weeks:[]});
+    if (miss.length) {
+      alert(`還有 ${miss.length} 個動作沒有填「次數」，無法發布給客戶：\n\n${missingText(miss)}\n\n按確定後會跳到第一個未填的位置。（可先「儲存草稿」）`);
+      jumpToMissing(miss[0]);
+      return;
+    }
+  }
   const p = currentProgram || {weeks:[], clientIds:[]};
   p.title  = document.getElementById('prog-title')?.value?.trim()||'(未命名)';
   p.status = status;
@@ -1754,6 +1804,11 @@ window.doAssign = async (clientId, programId) => {
     const ref = doc(db,'programs',programId);
     const snap = await getDoc(ref);
     const data = snap.data()||{};
+    const miss = findMissingReps(data);
+    if (data.status==='published' && miss.length) {
+      if (msg) msg.textContent = `無法指派：還有 ${miss.length} 個動作沒填次數（${miss[0].label}…）。請先到編輯器補齊。`;
+      return;
+    }
     const ids = [...new Set([...(data.clientIds||[]), clientId])];
     await updateDoc(ref, {clientIds: ids, assignedAt: serverTimestamp()});
     invalidateCache('programs');
@@ -2887,6 +2942,9 @@ button:hover{opacity:.85}
 @media(max-width:480px){.cd-stats{grid-template-columns:repeat(2,1fr)}.cd-title{flex-direction:column}}
 .assign-row{display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px solid var(--border);cursor:pointer;font-size:14px}
 .assign-row input{width:18px;height:18px;flex-shrink:0;accent-color:var(--accent)}
+.param-input.param-missing{border-color:#e55 !important;background:rgba(229,85,51,.10)}
+.tab-warn{color:#f5a623;font-size:11px}
+.badge-warn{background:rgba(229,85,51,.15);color:#e55;padding:1px 8px;border-radius:5px;font-size:11px;font-weight:600;margin-left:6px}
 .fb-loc-sep{color:var(--fg3);font-size:11px}
 /* 分組 view */
 .fb-group{margin-bottom:16px}
