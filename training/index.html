@@ -471,6 +471,7 @@ async function renderPrograms() {
           <div class="program-row-right">
             ${p.status==='published'?'<span class="badge-green">已發布</span>':'<span class="badge-gray">草稿</span>'}
             <button class="btn-sm btn-assign" onclick="event.stopPropagation();assignToClients('${p.id}')">指派</button>
+            <button class="btn-sm btn-copy" onclick="event.stopPropagation();printProgram('${p.id}')">列印</button>
             <button class="btn-sm btn-copy" onclick="event.stopPropagation();duplicateProgram('${p.id}','${esc(p.title||'此課表')}')">複製</button>
             <button class="btn-sm btn-danger" onclick="event.stopPropagation();deleteProgram('${p.id}','${esc(p.title||'此課表')}')">刪除</button>
             <button class="btn-sm btn-fb" onclick="event.stopPropagation();viewProgramFeedback('${p.id}','${esc(p.title||'此課表')}')">回饋 <span class="prog-fb-badge hidden" data-pid="${p.id}">0</span></button>
@@ -967,6 +968,7 @@ function renderEditor() {
       <input id="prog-title" class="title-input" placeholder="課表名稱…" value="${esc(p.title||'')}">
       <div class="editor-actions">
         <button class="btn-overview" onclick="openOverview()" title="課表總覽">📋 總覽</button>
+        <button class="btn-preview" onclick="printProgramObj(currentProgram)" title="列印／存成 PDF">🖨 列印</button>
         <button class="btn-preview" onclick="openClientPreview()" title="預覽客戶視角">👁 客戶預覽</button>
         <button class="btn-secondary" onclick="saveProgram('draft')">儲存草稿</button>
         <button class="btn-primary" onclick="saveProgram('published')">發布給客戶</button>
@@ -1882,6 +1884,60 @@ window.renderClientView = async function renderClientView() {
       </div>`).join('')}`;
 };
 
+
+// ══════════════════════════════════════════════════════════════════
+// 列印 / 匯出 PDF：整份課表（每個訓練日一頁，含組數次數表格與空白記錄欄）
+// ══════════════════════════════════════════════════════════════════
+function buildPrintHTML(p) {
+  const e = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const weeks = p.weeks || [];
+  let pages = '';
+  weeks.forEach((w, wi) => (w.days || []).forEach((d, di) => {
+    const rows = (d.blocks || []).map((b, bi) => {
+      const lab = b.blockLabel || String.fromCharCode(65 + bi);
+      const head = `<tr class="pr-block"><td colspan="7">${e(lab)} 區${b.name ? '　' + e(b.name) : ''}</td></tr>`;
+      const exs = (b.exercises || []).map((ex, ei) => `
+        <tr>
+          <td class="c">${e(lab)}${ei + 1}</td>
+          <td class="nm">${e(ex.name)}</td>
+          <td class="c">${e(ex.sets)}</td>
+          <td class="c">${e(ex.reps)}</td>
+          <td class="c">${e(ex.rpe)}</td>
+          <td class="nt">${e(ex.notes)}</td>
+          <td class="rec"></td>
+        </tr>`).join('');
+      return head + exs;
+    }).join('');
+    pages += `
+      <section class="pr-page">
+        <div class="pr-title">${e(p.title || '訓練課表')}</div>
+        <div class="pr-sub">第 ${e(w.weekNum || wi + 1)} 週　Day ${e(d.dayNum || di + 1)}${d.title ? '　' + e(d.title) : ''}</div>
+        ${d.notes ? `<div class="pr-notes">${e(d.notes)}</div>` : ''}
+        <table class="pr-table">
+          <thead><tr><th style="width:7%">編號</th><th>動作</th><th style="width:7%">組數</th><th style="width:11%">次數</th><th style="width:8%">RPE</th><th style="width:24%">備註</th><th style="width:16%">實際重量／次數</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7" class="c">（本日無內容）</td></tr>'}</tbody>
+        </table>
+        <div class="pr-foot">CoachRitter 運動表現升級中心</div>
+      </section>`;
+  }));
+  return pages || '<p>此課表沒有內容</p>';
+}
+window.printProgramObj = (p) => {
+  if (!p) { alert('請先儲存課表再列印'); return; }
+  let root = document.getElementById('print-root');
+  if (!root) { root = document.createElement('div'); root.id = 'print-root'; document.body.appendChild(root); }
+  root.innerHTML = buildPrintHTML(p);
+  document.title = (p.title || '訓練課表');
+  const prevTitle = 'CoachRitter 訓練課表系統';
+  const done = () => { root.innerHTML = ''; document.title = prevTitle; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 100);
+};
+window.printProgram = async (id) => {
+  const snap = await getDoc(doc(db, 'programs', id));
+  printProgramObj({ id, ...snap.data() });
+};
+
 window.openClientProgram = async (id) => {
   const snap = await getDoc(doc(db,'programs',id));
   const p = {id, ...snap.data()};
@@ -1892,6 +1948,7 @@ function renderClientProgramView(p) {
   const el = document.getElementById('view-content');
   const weeks = p.weeks||[];
   let curW = 0, curD = 0;
+  window._cpv = p;
   let myFb = [], fbErr = '';
   const newIds = new Set();
 
@@ -1951,6 +2008,7 @@ function renderClientProgramView(p) {
       <h2 class="prog-view-title">${esc(p.title||'')}</h2>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
         <button class="btn-fb-trigger" id="btn-toggle-progress" onclick="toggleProgressCharts('${p.id}')">📈 我的進度</button>
+        <button class="btn-fb-trigger" onclick="printProgramObj(window._cpv)">🖨 列印課表</button>
         <button class="btn-fb-trigger" onclick="openFeedbackModal('${p.id}','${esc(p.title||'')}',null,null,null,null,'program','整張課表')">💬 課表回饋</button>
       </div>
       ${fbErr ? `<div class="my-fb-err">回饋載入失敗：${esc(fbErr)}</div>` : ''}
@@ -3211,6 +3269,29 @@ button:hover{opacity:.85}
   .ex-row-actions{padding:4px 0 2px}
   .btn-move{min-width:36px;min-height:32px}
   .ex-remove{grid-row:auto;grid-column:auto;margin:0 0 0 auto}
+}
+
+#print-root{display:none}
+@media print{
+  body.pr-on, html{background:#fff!important}
+  body > *:not(#print-root){display:none!important}
+  #print-root{display:block!important;color:#000;font-family:-apple-system,'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif}
+  .pr-page{page-break-after:always;break-after:page}
+  .pr-page:last-child{page-break-after:auto;break-after:auto}
+  .pr-title{font-size:20px;font-weight:700}
+  .pr-sub{font-size:14px;margin:2px 0 8px;color:#333}
+  .pr-notes{font-size:12px;border:1px solid #999;padding:6px 8px;margin-bottom:8px;white-space:pre-wrap}
+  .pr-table{width:100%;border-collapse:collapse;font-size:13px}
+  .pr-table th,.pr-table td{border:1px solid #444;padding:6px 6px;vertical-align:middle}
+  .pr-table th{background:#e5e7eb;font-weight:700}
+  .pr-table td.c{text-align:center}
+  .pr-table td.nm{font-weight:600}
+  .pr-table td.nt{font-size:11px;color:#333}
+  .pr-table td.rec{height:34px}
+  .pr-table tr{page-break-inside:avoid}
+  .pr-block td{background:#f3f4f6;font-weight:700}
+  .pr-foot{margin-top:10px;font-size:10px;color:#777;text-align:right}
+  @page{size:A4 portrait;margin:12mm}
 }
 </style>
 </head>
