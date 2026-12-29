@@ -968,7 +968,7 @@ function renderEditor() {
       <input id="prog-title" class="title-input" placeholder="課表名稱…" value="${esc(p.title||'')}">
       <div class="editor-actions">
         <button class="btn-overview" onclick="openOverview()" title="課表總覽">📋 總覽</button>
-        <button class="btn-preview" onclick="printProgramObj(currentProgram)" title="列印／存成 PDF">🖨 列印</button>
+        <button class="btn-preview" onclick="printProgramObj(window._curProg())" title="列印／存成 PDF">🖨 列印</button>
         <button class="btn-preview" onclick="openClientPreview()" title="預覽客戶視角">👁 客戶預覽</button>
         <button class="btn-secondary" onclick="saveProgram('draft')">儲存草稿</button>
         <button class="btn-primary" onclick="saveProgram('published')">發布給客戶</button>
@@ -1922,6 +1922,7 @@ function buildPrintHTML(p) {
   }));
   return pages || '<p>此課表沒有內容</p>';
 }
+window._curProg = () => currentProgram;
 window.printProgramObj = (p) => {
   if (!p) { alert('請先儲存課表再列印'); return; }
   let root = document.getElementById('print-root');
