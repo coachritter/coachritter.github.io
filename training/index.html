@@ -18,7 +18,7 @@ import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
          createUserWithEmailAndPassword }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, collection, doc, getDocs, getDoc, addDoc, setDoc, updateDoc, deleteDoc,
-         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch, limit }
+         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch, limit, Timestamp }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // ── Firebase config（待填入） ──────────────────────────────────────
@@ -78,6 +78,8 @@ onAuthStateChanged(auth, async user => {
   } else {
     showPage('view');
     renderClientView();
+    flushOutbox();
+    updateOutboxBar();
   }
 });
 
@@ -1822,23 +1824,60 @@ window.doAssign = async (clientId, programId) => {
 // ══════════════════════════════════════════════════════════════════
 // 客戶端：看課表
 // ══════════════════════════════════════════════════════════════════
+// 教練回覆「已讀」紀錄（存在本機：回饋ID → 回覆時間）
+const seenKey = () => 'replySeen_' + (currentUser?.uid || '');
+function seenGet() { try { return JSON.parse(localStorage.getItem(seenKey()) || '{}'); } catch(_) { return {}; } }
+function replyStamp(f) { return f.repliedAt?.toMillis?.() ?? 1; }
+function isUnseenReply(f, seen) { return !!f.coachReply && seen[f.id] !== replyStamp(f); }
+function markRepliesSeen(list) {
+  const seen = seenGet();
+  list.forEach(f => { if (f.coachReply) seen[f.id] = replyStamp(f); });
+  try { localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch(_) {}
+}
+function setNavReplyBadge(n) {
+  const b = document.querySelector('#main-nav .nav-btn[data-page="view"]');
+  if (!b) return;
+  b.innerHTML = '我的課表' + (n ? ` <span class="unread-badge">${n}</span>` : '');
+}
+
 window.renderClientView = async function renderClientView() {
   const el = document.getElementById('view-content');
   el.innerHTML = `<div class="loading">載入中…</div>`;
   const uid = currentUser.uid;
-  const snap = await getDocs(query(collection(db,'programs'),
-    where('clientIds','array-contains',uid),
-    where('status','==','published')));
+  const [snap, fbSnap] = await Promise.all([
+    getDocs(query(collection(db,'programs'),
+      where('clientIds','array-contains',uid),
+      where('status','==','published'))),
+    getDocs(query(collection(db,'feedback'), where('clientId','==',uid))).catch(()=>null),
+  ]);
   const list = snap.docs.map(d=>({id:d.id,...d.data()}));
+  const seen = seenGet();
+  const unseen = fbSnap ? fbSnap.docs.map(d=>({id:d.id,...d.data()}))
+    .filter(f => isUnseenReply(f, seen))
+    .sort((a,b)=>replyStamp(b)-replyStamp(a)) : [];
+  setNavReplyBadge(unseen.length);
+  const perProg = {};
+  unseen.forEach(f => { perProg[f.programId] = (perProg[f.programId]||0)+1; });
   if (!list.length) {
     el.innerHTML = '<p class="muted" style="margin-top:2rem;text-align:center">教練尚未發布課表</p>';
     return;
   }
+  const replyBox = unseen.length ? `
+    <div class="reply-banner">
+      <div class="reply-banner-title">💬 教練回覆了你的 ${unseen.length} 則回饋</div>
+      ${unseen.slice(0,5).map(f=>`
+        <button class="reply-banner-item" onclick="openClientProgram('${f.programId}')">
+          <span class="rbi-loc">${esc(f.locationLabel||'回饋')}</span>
+          <span class="rbi-text">${esc((f.coachReply||'').slice(0,60))}${(f.coachReply||'').length>60?'…':''}</span>
+        </button>`).join('')}
+      ${unseen.length>5 ? `<div class="muted" style="font-size:12px;margin-top:4px">還有 ${unseen.length-5} 則，點進課表查看</div>` : ''}
+    </div>` : '';
   el.innerHTML = `
+    ${replyBox}
     <h3 class="section-title">我的課表</h3>
     ${list.map(p=>`
       <div class="program-card" onclick="openClientProgram('${p.id}')">
-        <div class="program-title">${esc(p.title||'(未命名)')}</div>
+        <div class="program-title">${esc(p.title||'(未命名)')}${perProg[p.id]?` <span class="reply-new-chip">💬 ${perProg[p.id]} 則新回覆</span>`:''}</div>
         <div class="program-meta muted">${p.weeks?.length||0}週${fmtDate(p.assignedAt)?` ・ 指派 ${fmtDate(p.assignedAt)}`:''}</div>
       </div>`).join('')}`;
 };
@@ -1854,6 +1893,7 @@ function renderClientProgramView(p) {
   const weeks = p.weeks||[];
   let curW = 0, curD = 0;
   let myFb = [], fbErr = '';
+  const newIds = new Set();
 
   // 載入此客戶在這張課表的所有回饋（含教練回覆）
   async function loadMyFb() {
@@ -1864,6 +1904,9 @@ function renderClientProgramView(p) {
       myFb = s.docs.map(d=>({id:d.id,...d.data()}))
         .sort((a,b)=>(b.createdAt?.toMillis?.()??0)-(a.createdAt?.toMillis?.()??0));
       fbErr = '';
+      const seen = seenGet();
+      myFb.forEach(f => { if (isUnseenReply(f, seen)) newIds.add(f.id); });
+      markRepliesSeen(myFb);
     } catch(e) { fbErr = e.message || String(e); }
   }
   function fbTime(f) {
@@ -1874,8 +1917,9 @@ function renderClientProgramView(p) {
     const m = [];
     if (f.weight) m.push(`${f.weight}kg`);
     if (f.rpe) m.push(`RPE ${f.rpe}`);
-    return `<div class="my-fb-item">
-      <div class="my-fb-head"><span>我的記錄</span><span class="my-fb-time">${fbTime(f)}</span></div>
+    const isNew = newIds.has(f.id);
+    return `<div class="my-fb-item${isNew?' is-new':''}">
+      <div class="my-fb-head"><span>我的記錄${isNew?' <span class="reply-new-chip">NEW 教練已回覆</span>':''}</span><span class="my-fb-time">${fbTime(f)}</span></div>
       ${m.length ? `<div class="my-fb-metrics">${m.join('・')}</div>` : ''}
       ${f.content ? `<div class="my-fb-text">${esc(f.content)}</div>` : ''}
       ${f.coachReply ? `<div class="my-fb-reply"><span class="my-fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
@@ -1884,8 +1928,9 @@ function renderClientProgramView(p) {
   function fbList(list) {
     if (fbErr) return '';
     if (!list.length) return '';
-    const head = list.slice(0,2).map(fbOne).join('');
-    const rest = list.slice(2);
+    const showIdx = list.map((f,i)=> i<2 || newIds.has(f.id));
+    const head = list.filter((f,i)=>showIdx[i]).map(fbOne).join('');
+    const rest = list.filter((f,i)=>!showIdx[i]);
     return `<div class="my-fb">${head}${rest.length ? `<details class="my-fb-more"><summary>查看更早 ${rest.length} 筆</summary>${rest.map(fbOne).join('')}</details>` : ''}</div>`;
   }
   const fbFor = (type, w, d, b, e) => myFb.filter(f => f.type===type
@@ -2048,6 +2093,57 @@ window.closeFeedbackModal = () => {
   document.getElementById('fb-modal').classList.add('hidden');
 };
 
+// ── 回饋送出：逾時 + 本機暫存（outbox），避免網路不穩時內容遺失 ──
+const outboxKey = () => 'fbOutbox_' + (currentUser?.uid || '');
+function outboxGet() { try { return JSON.parse(localStorage.getItem(outboxKey()) || '[]'); } catch(_) { return []; } }
+function outboxSet(a) { try { localStorage.setItem(outboxKey(), JSON.stringify(a)); } catch(_) {} }
+function withTimeout(pr, ms) {
+  return Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('連線逾時'), {code:'timeout'})), ms))]);
+}
+async function sendOutboxItem(it) {
+  const { _oid, _ts, _tried, ...pl } = it;
+  // 以固定文件 ID 寫入：重送不會產生重複資料
+  await withTimeout(setDoc(doc(db,'feedback',_oid), { ...pl, createdAt: Timestamp.fromMillis(_ts), read:false }), 15000);
+}
+let _flushing = false;
+async function flushOutbox(manual) {
+  if (_flushing || !currentUser || userRole !== 'client') return;
+  _flushing = true;
+  let ok = 0, fail = 0;
+  try {
+    for (const it of outboxGet()) {
+      try {
+        await sendOutboxItem(it);
+        outboxSet(outboxGet().filter(x => x._oid !== it._oid)); ok++;
+      } catch(e) {
+        // 曾送過又被拒絕寫入 → 多半已存在於伺服器，移除避免卡住
+        if (e.code === 'permission-denied' && it._tried) {
+          outboxSet(outboxGet().filter(x => x._oid !== it._oid));
+        } else {
+          outboxSet(outboxGet().map(x => x._oid === it._oid ? {...x, _tried:true} : x)); fail++;
+          if (manual) console.warn('outbox send failed', e);
+        }
+      }
+    }
+  } finally { _flushing = false; }
+  updateOutboxBar();
+  if (ok && window._refreshMyFb) window._refreshMyFb();
+  if (ok && !fail) {
+    const t = document.getElementById('fb-toast');
+    if (t) { t.textContent = `✅ 已補送 ${ok} 筆回饋`; t.classList.remove('hidden'); setTimeout(()=>{t.classList.add('hidden'); t.textContent='✅ 回饋已送出';}, 2500); }
+  }
+}
+window.flushOutbox = flushOutbox;
+function updateOutboxBar() {
+  let bar = document.getElementById('fb-outbox-bar');
+  const n = (currentUser && userRole === 'client') ? outboxGet().length : 0;
+  if (!n) { bar?.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'fb-outbox-bar'; document.body.appendChild(bar); }
+  bar.innerHTML = `⚠️ 有 ${n} 筆回饋尚未送出（已暫存在這支手機）<button onclick="flushOutbox(true)">重新送出</button>`;
+}
+window.addEventListener('online', () => flushOutbox());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) flushOutbox(); });
+
 window.submitFeedback = async () => {
   const content = document.getElementById('fb-modal-content').value.trim();
   const weight = document.getElementById('fb-modal-weight').value.trim();
@@ -2060,43 +2156,48 @@ window.submitFeedback = async () => {
   const btn = document.getElementById('fb-submit-btn');
   btn.disabled = true;
   btn.textContent = '送出中…';
+  errEl.textContent = '';
+  const user = currentUser;
+  let clientName = user.email;
   try {
-    const user = currentUser;
-    // 取得客戶名稱
-    let clientName = user.email;
-    try {
-      const snap = await getDoc(doc(db,'clients',user.uid));
-      if (snap.exists()) clientName = snap.data().name || user.email;
-    } catch(_) {}
-    const payload = {
-      clientId: user.uid,
-      clientName,
-      programId: _fbCtx.programId,
-      programTitle: _fbCtx.programTitle,
-      weekIdx: _fbCtx.weekIdx,
-      dayIdx: _fbCtx.dayIdx,
-      blockIdx: _fbCtx.blockIdx,
-      exerciseIdx: _fbCtx.exerciseIdx,
-      type: _fbCtx.type,
-      locationLabel: _fbCtx.locationLabel,
-      content: content || null,
-      weight: weight ? Number(weight) : null,
-      rpe: rpe ? Number(rpe) : null,
-      createdAt: serverTimestamp(),
-      read: false,
-    };
-    await addDoc(collection(db,'feedback'), payload);
+    const snap = await withTimeout(getDoc(doc(db,'clients',user.uid)), 6000);
+    if (snap.exists()) clientName = snap.data().name || user.email;
+  } catch(_) {}
+  const item = {
+    _oid: doc(collection(db,'feedback')).id,
+    _ts: Date.now(),
+    clientId: user.uid,
+    clientName,
+    programId: _fbCtx.programId,
+    programTitle: _fbCtx.programTitle,
+    weekIdx: _fbCtx.weekIdx,
+    dayIdx: _fbCtx.dayIdx,
+    blockIdx: _fbCtx.blockIdx,
+    exerciseIdx: _fbCtx.exerciseIdx,
+    type: _fbCtx.type,
+    locationLabel: _fbCtx.locationLabel,
+    content: content || null,
+    weight: weight ? Number(weight) : null,
+    rpe: rpe ? Number(rpe) : null,
+  };
+  // 先存本機，再送出；成功才移除
+  outboxSet([...outboxGet(), item]);
+  try {
+    await sendOutboxItem(item);
+    outboxSet(outboxGet().filter(x => x._oid !== item._oid));
     closeFeedbackModal();
     if (window._refreshMyFb) window._refreshMyFb();
-    // 顯示成功提示
     const toast = document.getElementById('fb-toast');
     toast.classList.remove('hidden');
     setTimeout(()=>toast.classList.add('hidden'), 2500);
   } catch(e) {
-    errEl.textContent = '送出失敗：' + e.message;
+    outboxSet(outboxGet().map(x => x._oid === item._oid ? {...x, _tried:true} : x));
+    closeFeedbackModal();
+    alert('⚠️ 這筆回饋還沒有送到教練那邊（' + (e.code==='timeout' ? '網路連線不穩' : (e.message||'未知錯誤')) + '）。\n內容已暫存在手機，網路恢復後會自動補送，也可以按畫面下方的「重新送出」。');
   } finally {
     btn.disabled = false;
     btn.textContent = '送出';
+    updateOutboxBar();
   }
 };
 
@@ -2905,6 +3006,15 @@ button:hover{opacity:.85}
 .my-fb-text{color:var(--fg);line-height:1.5;margin-top:2px;white-space:pre-wrap;word-break:break-word}
 .my-fb-reply{margin-top:6px;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--bg3));
   border-radius:0 6px 6px 0;padding:6px 10px;color:var(--fg);line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.reply-banner{background:color-mix(in srgb,var(--accent) 12%,var(--bg3));border:1px solid var(--accent);border-radius:12px;padding:12px;margin:8px 0 14px}
+.reply-banner-title{font-weight:700;color:var(--accent);margin-bottom:8px}
+.reply-banner-item{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;background:var(--bg);border:1px solid var(--border,#3333);border-radius:8px;padding:8px 10px;margin-top:6px;color:inherit;font:inherit}
+.rbi-loc{font-size:12px;font-weight:700;color:var(--accent)}
+.rbi-text{font-size:13px}
+.reply-new-chip{display:inline-block;background:var(--accent);color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 8px;margin-left:4px;vertical-align:middle}
+.my-fb-item.is-new{box-shadow:0 0 0 2px var(--accent)}
+#fb-outbox-bar{position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#b45309;color:#fff;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:13px}
+#fb-outbox-bar button{background:#fff;color:#b45309;border:0;border-radius:8px;padding:6px 12px;font-weight:700}
 .my-fb-reply-label{display:block;font-size:11px;font-weight:700;color:var(--accent);margin-bottom:2px}
 .my-fb-more summary{cursor:pointer;color:var(--fg3);font-size:12px;padding:4px 0}
 .my-fb-more[open] summary{margin-bottom:6px}
