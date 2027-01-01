@@ -18,7 +18,7 @@ import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
          createUserWithEmailAndPassword }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getFirestore, collection, doc, getDocs, getDoc, addDoc, setDoc, updateDoc, deleteDoc,
-         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch, limit, Timestamp }
+         query, where, orderBy, onSnapshot, serverTimestamp, writeBatch, limit, Timestamp, deleteField }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 // ── Firebase config（待填入） ──────────────────────────────────────
@@ -1617,6 +1617,7 @@ window.openClientDetail = async (cid) => {
         <div><b>${unreplied}</b><span>待回覆</span></div>
       </div>
       ${rosterCardHTML(c)}
+      ${lineCardHTML(c)}
       ${daysAgo!==null && daysAgo>=7 ? `<div class="cd-warn">⚠️ 這位客戶已經 ${daysAgo} 天沒有新的回報</div>` : ''}
       ${progs.length ? cards : '<p class="muted" style="margin-top:1rem">尚未指派任何課表</p>'}`;
   } catch(e) {
@@ -1827,6 +1828,54 @@ window.doAssign = async (clientId, programId) => {
   }
 };
 
+
+// ══════════════════════════════════════════════════════════════════
+// LINE 通知綁定（教練回覆通知、7 天未回報提醒）
+// ══════════════════════════════════════════════════════════════════
+const LINE_ADD_URL = 'https://line.me/R/ti/p/%40752wlwvt';
+function lineCardHTML(c) {
+  const bound = !!c.lineUserId;
+  const codeOk = c.lineBindCode && (c.lineBindExpires||0) > Date.now();
+  return `
+    <details class="roster-card"${bound ? '' : ' open'}>
+      <summary><b>🔔 LINE 通知</b> <span class="muted small">${bound ? '✅ 已綁定・教練回覆／7 天未回報會提醒' : '未綁定・綁定後客戶會收到教練回覆與回報提醒'}</span></summary>
+      <div class="muted small" style="margin:8px 0;line-height:1.7">
+        ${bound
+          ? '客戶已綁定 LINE。教練回覆回饋時會自動通知（20 分鐘內合併一次）；超過 7 天沒有回報會自動提醒，並彙整通知你。'
+          : '① 按「產生綁定碼」　② 把下方訊息傳給客戶　③ 客戶加入官方帳號並傳送「綁定 ＋ 6 位數」即完成。<br>球隊共用帳號一樣可綁定一位窗口（例如領隊／教練）。'}
+      </div>
+      ${bound ? `<button class="btn-sm btn-secondary" onclick="unbindClientLine('${c.id}')">解除綁定</button>`
+              : `<button class="btn-sm btn-primary" onclick="genLineBindCode('${c.id}')">產生綁定碼（48 小時有效）</button>`}
+      ${codeOk ? `<textarea id="line-bind-msg" rows="4" readonly style="width:100%;margin-top:8px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px;color:inherit;font:inherit">${esc(lineInviteText(c.lineBindCode))}</textarea>
+        <button class="btn-sm" style="margin-top:6px" onclick="copyLineInvite()">複製邀請訊息</button>` : ''}
+      <span id="line-msg" class="muted small"></span>
+    </details>`;
+}
+function lineInviteText(code) {
+  return `【CoachRitter 訓練通知】\n1. 加入官方帳號：${LINE_ADD_URL}\n2. 加入後傳送：綁定 ${code}\n綁定後，教練回覆你的回饋、或超過 7 天沒回報時，會在 LINE 提醒你 💪`;
+}
+window.copyLineInvite = async () => {
+  const t = document.getElementById('line-bind-msg'); if (!t) return;
+  try { await navigator.clipboard.writeText(t.value); } catch(_) { t.select(); document.execCommand('copy'); }
+  const m = document.getElementById('line-msg'); if (m) m.textContent = ' ✅ 已複製';
+};
+window.genLineBindCode = async (cid) => {
+  const m = document.getElementById('line-msg');
+  try {
+    const code = String(Math.floor(100000 + Math.random()*900000));
+    await updateDoc(doc(db,'clients',cid), { lineBindCode: code, lineBindExpires: Date.now() + 48*3600*1000 });
+    invalidateCache('clients');
+    openClientDetail(cid);
+  } catch(e) { if (m) m.textContent = ' 產生失敗：' + e.message; }
+};
+window.unbindClientLine = async (cid) => {
+  if (!confirm('解除這位客戶的 LINE 通知綁定？')) return;
+  try {
+    await updateDoc(doc(db,'clients',cid), { lineUserId: deleteField(), lineBoundAt: deleteField() });
+    invalidateCache('clients');
+    openClientDetail(cid);
+  } catch(e) { alert('解除失敗：' + e.message); }
+};
 
 // ══════════════════════════════════════════════════════════════════
 // 球隊：選手名單 + 本週分組（賽前組／日常組）
