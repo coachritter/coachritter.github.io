@@ -67,6 +67,7 @@ onAuthStateChanged(auth, async user => {
   if (clientSnap.exists()) {
     const data = clientSnap.data();
     userRole = data.role || 'client';
+    window._myRoster = Array.isArray(data.roster) ? data.roster : [];
   } else {
     userRole = 'admin'; // 若 clients 裡沒有 → 教練端
   }
@@ -774,6 +775,7 @@ function renderFeedbackItem(f, hideClient=false) {
     <div class="fb-item${f.read?'':' fb-unread'}" data-fbid="${f.id}">
       <div class="fb-item-header">
         ${!hideClient ? `<span class="fb-client">${esc(f.clientName||'客戶')}</span>` : ''}
+        ${f.athleteName ? `<span class="fb-athlete">👤 ${esc(f.athleteName)}</span>` : ''}
         <span class="fb-prog">${esc(f.programTitle||'')}</span>
         ${f.read?'':'<span class="fb-new-dot">NEW</span>'}
         <span class="fb-time">${date}</span>
@@ -1534,6 +1536,7 @@ window.openClientDetail = async (cid) => {
     const progs = pgSnap.docs.map(d=>({id:d.id,...d.data()}))
       .filter(p=>(p.clientIds||[]).includes(cid)).sort((a,b)=>pgTs(a)-pgTs(b)); // 舊 → 新
     const fbs = fbSnap.docs.map(d=>({id:d.id,...d.data()}));
+    window._cdClient = c; window._cdProgs = progs;
 
     // 回報完成度：依課表分組，記錄過的 (週,日,區,動作)
     const doneKeys = {};
@@ -1613,6 +1616,7 @@ window.openClientDetail = async (cid) => {
         <div><b>${unread}</b><span>未讀回饋</span></div>
         <div><b>${unreplied}</b><span>待回覆</span></div>
       </div>
+      ${rosterCardHTML(c)}
       ${daysAgo!==null && daysAgo>=7 ? `<div class="cd-warn">⚠️ 這位客戶已經 ${daysAgo} 天沒有新的回報</div>` : ''}
       ${progs.length ? cards : '<p class="muted" style="margin-top:1rem">尚未指派任何課表</p>'}`;
   } catch(e) {
@@ -1823,6 +1827,98 @@ window.doAssign = async (clientId, programId) => {
   }
 };
 
+
+// ══════════════════════════════════════════════════════════════════
+// 球隊：選手名單 + 本週分組（賽前組／日常組）
+// ══════════════════════════════════════════════════════════════════
+function rosterCardHTML(c) {
+  const roster = c.roster || [];
+  return `
+    <details class="roster-card"${roster.length ? '' : ' open'}>
+      <summary><b>👥 選手名單</b> <span class="muted small">${roster.length ? roster.length + ' 人' : '尚未建立（球隊統一帳號用）'}</span></summary>
+      <textarea id="roster-text" rows="6" placeholder="一行一位選手姓名">${esc(roster.join('\n'))}</textarea>
+      <div class="roster-actions">
+        <button class="btn-sm btn-primary" onclick="saveClientRoster('${c.id}')">儲存名單</button>
+        <button class="btn-sm btn-secondary" onclick="loadFatigueTeams()">從疲勞系統匯入</button>
+        <select id="roster-team-sel" class="hidden" onchange="fillRosterFromTeam(this.value)"></select>
+        <span id="roster-msg" class="muted small"></span>
+      </div>
+      ${roster.length ? `<button class="btn-sm btn-assign" style="margin-top:8px" onclick="openGroupModal()">🏷 本週分組（賽前組／日常組）</button>` : ''}
+    </details>`;
+}
+window.saveClientRoster = async (cid) => {
+  const names = [...new Set(document.getElementById('roster-text').value.split(/\n|,|，|、/).map(x=>x.trim()).filter(Boolean))];
+  const msg = document.getElementById('roster-msg');
+  try {
+    await updateDoc(doc(db,'clients',cid), { roster: names });
+    invalidateCache('clients');
+    msg.textContent = `✅ 已儲存 ${names.length} 人`;
+    setTimeout(()=>openClientDetail(cid), 600);
+  } catch(e) { msg.textContent = '儲存失敗：' + e.message; }
+};
+window.loadFatigueTeams = async () => {
+  const msg = document.getElementById('roster-msg'), sel = document.getElementById('roster-team-sel');
+  msg.textContent = '讀取中…';
+  try {
+    const snap = await getDoc(doc(db,'config','roster'));
+    const teams = snap.exists() ? (snap.data().teams || {}) : {};
+    window._fatigueTeams = teams;
+    const names = Object.keys(teams).filter(t => (teams[t]||[]).length);
+    if (!names.length) { msg.textContent = '疲勞系統沒有可匯入的名單'; return; }
+    sel.innerHTML = '<option value="">選擇隊伍…</option>' + names.map(t=>`<option value="${esc(t)}">${esc(t)}（${teams[t].length}人）</option>`).join('');
+    sel.classList.remove('hidden'); msg.textContent = '';
+  } catch(e) { msg.textContent = '讀取失敗：' + e.message; }
+};
+window.fillRosterFromTeam = (t) => {
+  if (!t) return;
+  document.getElementById('roster-text').value = (window._fatigueTeams[t] || []).join('\n');
+  document.getElementById('roster-msg').textContent = '已帶入，確認後按「儲存名單」';
+};
+window.openGroupModal = () => {
+  const c = window._cdClient, progs = (window._cdProgs || []).slice().reverse(); // 新→舊
+  if (!c?.roster?.length) return;
+  if (progs.length < 1) { alert('這位客戶還沒有指派課表'); return; }
+  const lastPre = progs.find(p => p.groupLabel === '賽前組');
+  const preSet = new Set(lastPre?.groupNames || []);
+  const pick = lbl => progs.find(p => p.groupLabel === lbl)?.id || '';
+  const opt = (sel) => '<option value="">（不設定）</option>' + progs.map(p => `<option value="${p.id}"${p.id===sel?' selected':''}>${esc(p.title||'(未命名)')}${p.status==='published'?'':'（草稿）'}</option>`).join('');
+  const m = document.getElementById('modal-exercise');
+  m.innerHTML = `
+    <div class="modal-backdrop" onclick="closeModal('modal-exercise')"></div>
+    <div class="modal-box">
+      <h3>🏷 本週分組</h3>
+      <div class="grp-field"><label>賽前組課表</label><select id="grp-pre">${opt(pick('賽前組'))}</select></div>
+      <div class="grp-field"><label>日常組課表</label><select id="grp-reg">${opt(pick('日常組'))}</select></div>
+      <div class="grp-field"><label>勾選「賽前組」選手（沒勾的自動歸日常組）</label>
+        <div class="grp-checks">${c.roster.map(n=>`<label class="grp-check"><input type="checkbox" value="${esc(n)}"${preSet.has(n)?' checked':''}> ${esc(n)}</label>`).join('')}</div>
+        <div class="muted small" style="margin-top:4px">已預先勾選上一次的賽前組名單，只需調整有變動的人。</div>
+      </div>
+      <div id="grp-msg" class="muted small"></div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn-primary" onclick="saveGroups()">儲存分組</button>
+        <button class="btn-secondary" onclick="closeModal('modal-exercise')">取消</button>
+      </div>
+    </div>`;
+  m.classList.remove('hidden');
+};
+window.saveGroups = async () => {
+  const c = window._cdClient, msg = document.getElementById('grp-msg');
+  const pre = document.getElementById('grp-pre').value, reg = document.getElementById('grp-reg').value;
+  if (pre && pre === reg) { msg.textContent = '賽前組與日常組不能是同一份課表'; return; }
+  const ticked = [...document.querySelectorAll('.grp-checks input:checked')].map(i=>i.value);
+  const rest = c.roster.filter(n => !ticked.includes(n));
+  msg.textContent = '儲存中…';
+  try {
+    const ops = [];
+    if (pre) ops.push(updateDoc(doc(db,'programs',pre), { groupLabel:'賽前組', groupNames: ticked }));
+    if (reg) ops.push(updateDoc(doc(db,'programs',reg), { groupLabel:'日常組', groupNames: rest }));
+    await Promise.all(ops);
+    invalidateCache('programs');
+    closeModal('modal-exercise');
+    openClientDetail(c.id);
+  } catch(e) { msg.textContent = '儲存失敗：' + e.message; }
+};
+
 // ══════════════════════════════════════════════════════════════════
 // 客戶端：看課表
 // ══════════════════════════════════════════════════════════════════
@@ -1879,7 +1975,7 @@ window.renderClientView = async function renderClientView() {
     <h3 class="section-title">我的課表</h3>
     ${list.map(p=>`
       <div class="program-card" onclick="openClientProgram('${p.id}')">
-        <div class="program-title">${esc(p.title||'(未命名)')}${perProg[p.id]?` <span class="reply-new-chip">💬 ${perProg[p.id]} 則新回覆</span>`:''}</div>
+        <div class="program-title">${esc(p.title||'(未命名)')}${p.groupLabel?` <span class="grp-chip">🏷 ${esc(p.groupLabel)}</span>`:''}${perProg[p.id]?` <span class="reply-new-chip">💬 ${perProg[p.id]} 則新回覆</span>`:''}</div>
         <div class="program-meta muted">${p.weeks?.length||0}週${fmtDate(p.assignedAt)?` ・ 指派 ${fmtDate(p.assignedAt)}`:''}</div>
       </div>`).join('')}`;
 };
@@ -1911,7 +2007,8 @@ function buildPrintHTML(p) {
     pages += `
       <section class="pr-page">
         <div class="pr-title">${e(p.title || '訓練課表')}</div>
-        <div class="pr-sub">第 ${e(w.weekNum || wi + 1)} 週　Day ${e(d.dayNum || di + 1)}${d.title ? '　' + e(d.title) : ''}</div>
+        <div class="pr-sub">第 ${e(w.weekNum || wi + 1)} 週　Day ${e(d.dayNum || di + 1)}${d.title ? '　' + e(d.title) : ''}${p.groupLabel ? '　【' + e(p.groupLabel) + '】' : ''}</div>
+        ${(p.groupNames || []).length ? `<div class="pr-notes"><b>${e(p.groupLabel || '名單')}：</b>${p.groupNames.map(e).join('、')}</div>` : ''}
         ${d.notes ? `<div class="pr-notes">${e(d.notes)}</div>` : ''}
         <table class="pr-table">
           <thead><tr><th style="width:7%">編號</th><th>動作</th><th style="width:7%">組數</th><th style="width:11%">次數</th><th style="width:8%">RPE</th><th style="width:24%">備註</th><th style="width:16%">實際重量／次數</th></tr></thead>
@@ -1977,7 +2074,7 @@ function renderClientProgramView(p) {
     if (f.rpe) m.push(`RPE ${f.rpe}`);
     const isNew = newIds.has(f.id);
     return `<div class="my-fb-item${isNew?' is-new':''}">
-      <div class="my-fb-head"><span>我的記錄${isNew?' <span class="reply-new-chip">NEW 教練已回覆</span>':''}</span><span class="my-fb-time">${fbTime(f)}</span></div>
+      <div class="my-fb-head"><span>${f.athleteName?esc(f.athleteName)+' 的記錄':'我的記錄'}${isNew?' <span class="reply-new-chip">NEW 教練已回覆</span>':''}</span><span class="my-fb-time">${fbTime(f)}</span></div>
       ${m.length ? `<div class="my-fb-metrics">${m.join('・')}</div>` : ''}
       ${f.content ? `<div class="my-fb-text">${esc(f.content)}</div>` : ''}
       ${f.coachReply ? `<div class="my-fb-reply"><span class="my-fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
@@ -2015,6 +2112,7 @@ function renderClientProgramView(p) {
       ${fbErr ? `<div class="my-fb-err">回饋載入失敗：${esc(fbErr)}</div>` : ''}
       ${fbList(fbFor('program'))}
       <div id="progress-charts-container" class="hidden" style="margin-bottom:16px"></div>
+      ${p.groupLabel ? `<div class="grp-banner"><b>🏷 ${esc(p.groupLabel)}</b>${(p.groupNames||[]).length ? `<div class="grp-names">${p.groupNames.map(n=>`<span>${esc(n)}</span>`).join('')}</div>` : ''}</div>` : ''}
       <div class="week-tabs">
         ${weeks.map((w,i)=>`<button class="week-tab${i===curW?' active':''}" onclick="cw=${i};cd=0;render()"}>W${w.weekNum||i+1}</button>`).join('')}
       </div>
@@ -2130,6 +2228,16 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
+  // 球隊統一帳號：選擇選手姓名
+  {
+    const roster = window._myRoster || [];
+    const row = document.getElementById('fb-athlete-row'), sel = document.getElementById('fb-modal-athlete');
+    if (roster.length) {
+      let last = ''; try { last = localStorage.getItem('athlete_' + currentUser.uid) || ''; } catch(_) {}
+      sel.innerHTML = '<option value="">請選擇姓名</option>' + roster.map(n => `<option value="${esc(n)}"${n===last?' selected':''}>${esc(n)}</option>`).join('');
+      row.style.display = '';
+    } else { row.style.display = 'none'; sel.innerHTML = ''; }
+  }
   // 清空教練回覆顯示
   const replyEl = document.getElementById('fb-modal-coach-reply');
   if (replyEl) replyEl.style.display = 'none';
@@ -2216,6 +2324,13 @@ window.submitFeedback = async () => {
   btn.disabled = true;
   btn.textContent = '送出中…';
   errEl.textContent = '';
+  const athlete = (window._myRoster||[]).length ? document.getElementById('fb-modal-athlete').value : '';
+  if ((window._myRoster||[]).length && !athlete) {
+    errEl.textContent = '請先選擇你是誰';
+    btn.disabled = false; btn.textContent = '送出';
+    return;
+  }
+  if (athlete) { try { localStorage.setItem('athlete_' + currentUser.uid, athlete); } catch(_) {} }
   const user = currentUser;
   let clientName = user.email;
   try {
@@ -2227,6 +2342,7 @@ window.submitFeedback = async () => {
     _ts: Date.now(),
     clientId: user.uid,
     clientName,
+    athleteName: athlete || null,
     programId: _fbCtx.programId,
     programTitle: _fbCtx.programTitle,
     weekIdx: _fbCtx.weekIdx,
@@ -3294,6 +3410,21 @@ button:hover{opacity:.85}
   .pr-foot{margin-top:10px;font-size:10px;color:#777;text-align:right}
   @page{size:A4 portrait;margin:12mm}
 }
+
+.roster-card{background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:10px 0}
+.roster-card summary{cursor:pointer}
+.roster-card textarea{width:100%;margin-top:8px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px;color:inherit;font:inherit}
+.roster-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.grp-field{margin-bottom:12px}.grp-field label{display:block;font-size:12px;font-weight:600;margin-bottom:4px}
+.grp-field select{width:100%;padding:8px;border-radius:8px;background:var(--bg2);border:1px solid var(--border);color:inherit}
+.grp-checks{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:6px;max-height:240px;overflow:auto}
+.grp-check{display:flex!important;align-items:center;gap:6px;font-weight:400!important;font-size:14px!important;margin:0!important}
+.grp-banner{background:color-mix(in srgb,var(--accent) 12%,var(--bg3));border:1px solid var(--accent);border-radius:10px;padding:10px 12px;margin:8px 0 12px}
+.grp-names{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.grp-names span{background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:2px 10px;font-size:13px}
+.grp-chip{display:inline-block;background:var(--accent);color:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:1px 8px;margin-left:4px;vertical-align:middle}
+.fb-athlete{font-size:12px;font-weight:700;color:var(--accent);margin-right:6px}
+#fb-modal-athlete{width:100%;padding:8px;border-radius:8px;background:var(--bg2);border:1px solid var(--border);color:inherit;font-size:15px}
 </style>
 </head>
 <body>
@@ -3392,6 +3523,10 @@ button:hover{opacity:.85}
       <div class="fb-modal-reply-text" style="color:var(--fg);line-height:1.5"></div>
     </div>
     <div id="fb-prev-record" style="font-size:12px;color:var(--accent);background:rgba(79,110,247,.1);border-radius:6px;padding:5px 10px;margin-bottom:10px;min-height:0;display:block"></div>
+    <div class="fb-modal-row" id="fb-athlete-row" style="display:none">
+      <label>你是誰？（必選）</label>
+      <select id="fb-modal-athlete"></select>
+    </div>
     <div id="fb-modal-metrics">
       <div class="fb-modal-row" style="display:flex;gap:10px">
         <div style="flex:1">
