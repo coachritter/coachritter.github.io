@@ -30,9 +30,11 @@ const firebaseConfig = {
   messagingSenderId: "535118075615",
   appId: "1:535118075615:web:7ab73d25620b07f9907b6a"
 };
+import { getStorage, ref as sRef, uploadBytesResumable, getDownloadURL } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js';
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db   = getFirestore(app);
+const storage = getStorage(app);
 
 // ── 全域狀態 ──────────────────────────────────────────────────────
 let currentUser  = null;
@@ -778,6 +780,7 @@ function renderFeedbackItem(f, hideClient=false) {
         ${f.athleteName ? `<span class="fb-athlete">👤 ${esc(f.athleteName)}</span>` : ''}
         <span class="fb-prog">${esc(f.programTitle||'')}</span>
         ${f.read?'':'<span class="fb-new-dot">NEW</span>'}
+        ${f.videoUrl ? '<span class="fb-vid-badge">🎥 影片</span>' : ''}
         <span class="fb-time">${date}</span>
       </div>
       <div class="fb-loc-bar">
@@ -790,6 +793,7 @@ function renderFeedbackItem(f, hideClient=false) {
       </div>
       ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
       ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
+      ${f.videoUrl ? `<div class="fb-video"><video controls playsinline preload="metadata" src="${esc(f.videoUrl)}"></video><a class="muted small" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">🎥 ${esc(f.videoName||'影片')}（新分頁開啟／下載）</a></div>` : ''}
       ${f.coachReply ? `<div class="fb-coach-reply"><span class="fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
       <div class="fb-reply-row" id="fb-reply-row-${f.id}" style="display:none">
         <textarea class="fb-reply-input" id="fb-reply-input-${f.id}" placeholder="輸入回覆…" rows="2"></textarea>
@@ -2278,6 +2282,7 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
+  { const v = document.getElementById('fb-modal-video'); if (v) v.value = ''; const h = document.getElementById('fb-video-hint'); if (h) h.textContent = '建議 60 秒內、單支 150MB 以內；側面或正面、拍到全身'; document.getElementById('fb-video-prog')?.classList.add('hidden'); }
   // 球隊統一帳號：選擇選手姓名
   {
     const roster = window._myRoster || [];
@@ -2361,13 +2366,44 @@ function updateOutboxBar() {
 window.addEventListener('online', () => flushOutbox());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) flushOutbox(); });
 
+window.onFbVideoPick = (inp) => {
+  const f = inp.files && inp.files[0], h = document.getElementById('fb-video-hint');
+  if (!f) return;
+  if (f.size > 150*1024*1024) { h.textContent = '⚠ 影片超過 150MB，請重新選擇較短的影片'; inp.value = ''; return; }
+  h.textContent = `已選擇：${f.name}（${(f.size/1048576).toFixed(1)} MB）`;
+};
+function uploadFbVideo(file, uid, oid, onPct) {
+  return new Promise((resolve, reject) => {
+    const ext = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5) || 'mp4';
+    const path = `feedbackVideos/${uid}/${oid}.${ext}`;
+    const task = uploadBytesResumable(sRef(storage, path), file, { contentType: file.type || 'video/mp4' });
+    const bar = document.getElementById('fb-video-prog'), fill = document.getElementById('fb-video-prog-fill');
+    bar?.classList.remove('hidden');
+    let stalled = setTimeout(() => { task.cancel(); reject(new Error('上傳逾時，請確認網路後再試')); }, 10*60*1000);
+    task.on('state_changed', snap => {
+      const pct = Math.round(snap.bytesTransferred / snap.totalBytes * 100);
+      if (fill) fill.style.width = pct + '%';
+      onPct && onPct(pct);
+    }, err => { clearTimeout(stalled); reject(err); },
+    async () => {
+      clearTimeout(stalled);
+      try { resolve({ url: await getDownloadURL(task.snapshot.ref), path, name: file.name, size: file.size }); }
+      catch(e) { reject(e); }
+    });
+  });
+}
 window.submitFeedback = async () => {
   const content = document.getElementById('fb-modal-content').value.trim();
   const weight = document.getElementById('fb-modal-weight').value.trim();
   const rpe = document.getElementById('fb-modal-rpe').value.trim();
   const errEl = document.getElementById('fb-modal-err');
-  if (!content && !weight && !rpe) {
+  const videoFile = document.getElementById('fb-modal-video')?.files?.[0] || null;
+  if (!content && !weight && !rpe && !videoFile) {
     errEl.textContent = '請填寫至少一項內容';
+    return;
+  }
+  if (videoFile && videoFile.size > 150*1024*1024) {
+    errEl.textContent = '影片超過 150MB，請縮短長度或降低畫質後再上傳';
     return;
   }
   const btn = document.getElementById('fb-submit-btn');
@@ -2387,9 +2423,22 @@ window.submitFeedback = async () => {
     const snap = await withTimeout(getDoc(doc(db,'clients',user.uid)), 6000);
     if (snap.exists()) clientName = snap.data().name || user.email;
   } catch(_) {}
+  const newOid = doc(collection(db,'feedback')).id;
+  let video = null;
+  if (videoFile) {
+    try {
+      btn.textContent = '影片上傳中 0%…';
+      video = await uploadFbVideo(videoFile, user.uid, newOid, pct => { btn.textContent = `影片上傳中 ${pct}%…`; });
+    } catch(e) {
+      errEl.textContent = '影片上傳失敗：' + (e.message || e) + '（可取消影片後先送出文字）';
+      btn.disabled = false; btn.textContent = '送出記錄';
+      return;
+    }
+  }
   const item = {
-    _oid: doc(collection(db,'feedback')).id,
+    _oid: newOid,
     _ts: Date.now(),
+    ...(video ? { videoUrl: video.url, videoPath: video.path, videoName: video.name, videoSize: video.size } : {}),
     clientId: user.uid,
     clientName,
     athleteName: athlete || null,
@@ -3299,6 +3348,10 @@ button:hover{opacity:.85}
 .btn-read:hover{border-color:var(--accent);color:var(--accent)}
 
 /* ── Feedback modal (client) ─────────────────────────────────── */
+.fb-video{margin:8px 0}.fb-video video{width:100%;max-height:420px;border-radius:10px;background:#000;display:block;margin-bottom:4px}
+.fb-vid-badge{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--accent);color:#fff}
+.fb-prog-bar{height:6px;background:var(--bg3);border-radius:4px;overflow:hidden;margin-top:6px}.fb-prog-bar>div{height:100%;width:0;background:var(--accent);transition:width .2s}
+#fb-modal-video{width:100%;font-size:13px}
 #fb-modal{position:fixed;inset:0;z-index:300;display:flex;align-items:flex-end;
   background:rgba(0,0,0,.55);backdrop-filter:blur(2px)}
 #fb-modal-panel{width:100%;max-width:520px;margin:0 auto;background:var(--card-bg);
@@ -3592,6 +3645,12 @@ button:hover{opacity:.85}
     <div class="fb-modal-row">
       <label>文字回饋（選填）</label>
       <textarea id="fb-modal-content" placeholder="操作感覺、調整建議…"></textarea>
+    </div>
+    <div class="fb-modal-row">
+      <label>🎥 動作影片（選填，給教練檢查動作）</label>
+      <input type="file" id="fb-modal-video" accept="video/*" onchange="onFbVideoPick(this)">
+      <div class="muted small" id="fb-video-hint">建議 60 秒內、單支 150MB 以內；側面或正面、拍到全身</div>
+      <div class="fb-prog-bar hidden" id="fb-video-prog"><div id="fb-video-prog-fill"></div></div>
     </div>
     <div class="fb-err" id="fb-modal-err"></div>
     <div class="fb-modal-actions">
