@@ -1835,7 +1835,7 @@ function rosterCardHTML(c) {
   const roster = c.roster || [];
   return `
     <details class="roster-card"${roster.length ? '' : ' open'}>
-      <summary><b>👥 選手名單</b> <span class="muted small">${roster.length ? roster.length + ' 人' : '尚未建立（球隊統一帳號用）'}</span></summary>
+      <summary><b>👥 選手名單（選填）</b> <span class="muted small">${roster.length ? roster.length + ' 人・回饋時選手需選擇姓名' : '建立後，回饋會記錄是哪位選手'}</span></summary>
       <textarea id="roster-text" rows="6" placeholder="一行一位選手姓名">${esc(roster.join('\n'))}</textarea>
       <div class="roster-actions">
         <button class="btn-sm btn-primary" onclick="saveClientRoster('${c.id}')">儲存名單</button>
@@ -1889,9 +1889,9 @@ window.openGroupModal = () => {
       <h3>🏷 本週分組</h3>
       <div class="grp-field"><label>賽前組課表</label><select id="grp-pre">${opt(pick('賽前組'))}</select></div>
       <div class="grp-field"><label>日常組課表</label><select id="grp-reg">${opt(pick('日常組'))}</select></div>
-      <div class="grp-field"><label>勾選「賽前組」選手（沒勾的自動歸日常組）</label>
+      <div class="grp-field"><label>選手名單（選填）：勾選「賽前組」選手，沒勾的自動歸日常組</label>
         <div class="grp-checks">${c.roster.map(n=>`<label class="grp-check"><input type="checkbox" value="${esc(n)}"${preSet.has(n)?' checked':''}> ${esc(n)}</label>`).join('')}</div>
-        <div class="muted small" style="margin-top:4px">已預先勾選上一次的賽前組名單，只需調整有變動的人。</div>
+        <div class="muted small" style="margin-top:4px"><b>不勾選任何人</b>＝只在課表上標示「賽前組／日常組」，不顯示名單。有勾選才會在客戶端和列印表頭顯示名單。</div>
       </div>
       <div id="grp-msg" class="muted small"></div>
       <div style="display:flex;gap:8px;margin-top:10px">
@@ -1906,7 +1906,8 @@ window.saveGroups = async () => {
   const pre = document.getElementById('grp-pre').value, reg = document.getElementById('grp-reg').value;
   if (pre && pre === reg) { msg.textContent = '賽前組與日常組不能是同一份課表'; return; }
   const ticked = [...document.querySelectorAll('.grp-checks input:checked')].map(i=>i.value);
-  const rest = c.roster.filter(n => !ticked.includes(n));
+  // 沒勾選任何人 = 只標示組別，不顯示名單（名單交由執行教練自行管理）
+  const rest = ticked.length ? c.roster.filter(n => !ticked.includes(n)) : [];
   msg.textContent = '儲存中…';
   try {
     const ops = [];
