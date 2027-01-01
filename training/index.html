@@ -666,6 +666,11 @@ async function renderFeedbackPage() {
             <option value="unread">未讀</option>
             <option value="read">已讀</option>
           </select>
+          <select class="fb-filter" id="fb-filter-media" onchange="applyFeedbackFilter()">
+            <option value="">全部內容</option>
+            <option value="video">🎥 只看有影片</option>
+            <option value="noreply">💬 尚未回覆</option>
+          </select>
         </div>
         <button class="btn-secondary btn-sm" onclick="markAllFeedbackRead()">全部標為已讀</button>
       </div>
@@ -685,17 +690,23 @@ async function renderFeedbackPage() {
   }
 }
 
-window.applyFeedbackFilter = () => {
+function fbFiltered() {
   const client = document.getElementById('fb-filter-client')?.value || '';
   const prog   = document.getElementById('fb-filter-prog')?.value || '';
   const read   = document.getElementById('fb-filter-read')?.value || '';
-  const filtered = _allFeedback.filter(f => {
+  const media  = document.getElementById('fb-filter-media')?.value || '';
+  return _allFeedback.filter(f => {
     if (client && f.clientName !== client) return false;
     if (prog   && f.programId  !== prog)  return false;
     if (read === 'unread' && f.read)       return false;
     if (read === 'read'   && !f.read)      return false;
+    if (media === 'video' && !f.videoUrl)  return false;
+    if (media === 'noreply' && (f.coachReply || !(f.content||f.weight||f.rpe||f.videoUrl))) return false;
     return true;
   });
+}
+window.applyFeedbackFilter = () => {
+  const filtered = fbFiltered();
   const view = window._fbView || 'timeline';
   document.getElementById('feedback-list').innerHTML =
     filtered.length ? renderFeedbackList(filtered, view) : '<p class="muted">沒有符合的回饋</p>';
@@ -715,16 +726,7 @@ window.setFbView = (view) => {
   window._fbView = view;
   document.getElementById('fb-view-timeline')?.classList.toggle('active', view==='timeline');
   document.getElementById('fb-view-grouped')?.classList.toggle('active', view==='grouped');
-  const client = document.getElementById('fb-filter-client')?.value || '';
-  const prog   = document.getElementById('fb-filter-prog')?.value || '';
-  const read   = document.getElementById('fb-filter-read')?.value || '';
-  const filtered = _allFeedback.filter(f => {
-    if (client && f.clientName !== client) return false;
-    if (prog   && f.programId  !== prog)  return false;
-    if (read === 'unread' && f.read)       return false;
-    if (read === 'read'   && !f.read)      return false;
-    return true;
-  });
+  const filtered = fbFiltered();
   document.getElementById('feedback-list').innerHTML = renderFeedbackList(filtered, view);
   updateFbCount(filtered.length);
 };
@@ -754,6 +756,8 @@ function renderFeedbackList(items, view) {
   return items.map(f=>renderFeedbackItem(f, false)).join('');
 }
 
+const VIDEO_KEEP_DAYS = 90;
+function fbVideoExpired(f) { const t = f.createdAt?.toMillis?.() || 0; return t && (Date.now() - t) > VIDEO_KEEP_DAYS*86400000; }
 function renderFeedbackItem(f, hideClient=false) {
   const date = f.createdAt?.toDate ? f.createdAt.toDate().toLocaleDateString('zh-TW',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
   // 位置標籤：用 locationLabel（Firestore 實際欄位名稱）
@@ -793,7 +797,8 @@ function renderFeedbackItem(f, hideClient=false) {
       </div>
       ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
       ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
-      ${f.videoUrl ? `<div class="fb-video"><video controls playsinline preload="metadata" src="${esc(f.videoUrl)}"></video><a class="muted small" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">🎥 ${esc(f.videoName||'影片')}（新分頁開啟／下載）</a></div>` : ''}
+      ${f.videoUrl && fbVideoExpired(f) ? `<div class="fb-video muted small">🎥 影片已超過 ${VIDEO_KEEP_DAYS} 天，已自動刪除（${esc(f.videoName||'')}）</div>` : ''}
+      ${f.videoUrl && !fbVideoExpired(f) ? `<div class="fb-video"><video controls playsinline preload="metadata" src="${esc(f.videoUrl)}" onerror="this.outerHTML='<div class=muted>影片已不存在（可能已被刪除）</div>'"></video><a class="muted small" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">🎥 ${esc(f.videoName||'影片')}（新分頁開啟／下載）</a></div>` : ''}
       ${f.coachReply ? `<div class="fb-coach-reply"><span class="fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
       <div class="fb-reply-row" id="fb-reply-row-${f.id}" style="display:none">
         <textarea class="fb-reply-input" id="fb-reply-input-${f.id}" placeholder="輸入回覆…" rows="2"></textarea>
@@ -2282,7 +2287,7 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
-  { const v = document.getElementById('fb-modal-video'); if (v) v.value = ''; const h = document.getElementById('fb-video-hint'); if (h) h.textContent = '建議 60 秒內、單支 150MB 以內；側面或正面、拍到全身'; document.getElementById('fb-video-prog')?.classList.add('hidden'); }
+  { const v = document.getElementById('fb-modal-video'); if (v) v.value = ''; const h = document.getElementById('fb-video-hint'); if (h) h.textContent = '建議 60 秒內；超過 30MB 會自動壓縮。影片保留 90 天'; document.getElementById('fb-video-prog')?.classList.add('hidden'); }
   // 球隊統一帳號：選擇選手姓名
   {
     const roster = window._myRoster || [];
@@ -2369,9 +2374,47 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) flus
 window.onFbVideoPick = (inp) => {
   const f = inp.files && inp.files[0], h = document.getElementById('fb-video-hint');
   if (!f) return;
-  if (f.size > 150*1024*1024) { h.textContent = '⚠ 影片超過 150MB，請重新選擇較短的影片'; inp.value = ''; return; }
+  if (f.size > 600*1024*1024) { h.textContent = '⚠ 影片超過 600MB，請重新選擇較短的影片'; inp.value = ''; return; }
   h.textContent = `已選擇：${f.name}（${(f.size/1048576).toFixed(1)} MB）`;
 };
+// 瀏覽器端壓縮：縮到 720p、約 2Mbps，以原速重新錄製（無聲，僅供動作檢查）。失敗就回傳原檔。
+const COMPRESS_OVER = 30*1024*1024;
+async function compressVideo(file, onPct) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return file;
+  const mimes = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mime = mimes.find(m => MediaRecorder.isTypeSupported(m));
+  if (!mime) return file;
+  const url = URL.createObjectURL(file);
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+  try {
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('無法讀取影片')); setTimeout(() => rej(new Error('讀取逾時')), 20000); });
+    const dur = v.duration;
+    if (!isFinite(dur) || dur <= 0 || dur > 300) return file;   // 超過 5 分鐘不壓縮（會等太久）
+    const scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+    const cw = Math.round(v.videoWidth * scale / 2) * 2, ch = Math.round(v.videoHeight * scale / 2) * 2;
+    const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext('2d');
+    const rec = new MediaRecorder(cv.captureStream(30), { mimeType: mime, videoBitsPerSecond: 2000000 });
+    const chunks = []; rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise(res => { rec.onstop = res; });
+    let raf;
+    const draw = () => { ctx.drawImage(v, 0, 0, cw, ch); onPct && onPct(Math.min(99, Math.round(v.currentTime / dur * 100))); raf = requestAnimationFrame(draw); };
+    rec.start(1000);
+    await v.play();
+    draw();
+    await new Promise((res, rej) => { v.onended = res; v.onerror = () => rej(new Error('播放中斷')); });
+    cancelAnimationFrame(raf);
+    rec.stop(); await done;
+    const out = new Blob(chunks, { type: mime.split(';')[0] });
+    if (!out.size || out.size >= file.size) return file;        // 沒變小就用原檔
+    const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+    return new File([out], file.name.replace(/\.[^.]+$/, '') + '.' + ext, { type: out.type });
+  } catch (e) {
+    console.warn('compress failed, using original', e);
+    return file;
+  } finally { URL.revokeObjectURL(url); }
+}
 function uploadFbVideo(file, uid, oid, onPct) {
   return new Promise((resolve, reject) => {
     const ext = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,5) || 'mp4';
@@ -2402,8 +2445,8 @@ window.submitFeedback = async () => {
     errEl.textContent = '請填寫至少一項內容';
     return;
   }
-  if (videoFile && videoFile.size > 150*1024*1024) {
-    errEl.textContent = '影片超過 150MB，請縮短長度或降低畫質後再上傳';
+  if (videoFile && videoFile.size > 600*1024*1024) {
+    errEl.textContent = '影片超過 600MB，請縮短長度後再上傳';
     return;
   }
   const btn = document.getElementById('fb-submit-btn');
@@ -2427,8 +2470,14 @@ window.submitFeedback = async () => {
   let video = null;
   if (videoFile) {
     try {
+      let toSend = videoFile;
+      if (videoFile.size > COMPRESS_OVER) {
+        btn.textContent = '影片壓縮中 0%…（請勿離開此頁）';
+        toSend = await compressVideo(videoFile, pct => { btn.textContent = `影片壓縮中 ${pct}%…（請勿離開此頁）`; });
+      }
+      if (toSend.size > 150*1024*1024) throw new Error('影片仍超過 150MB，請縮短長度後再上傳');
       btn.textContent = '影片上傳中 0%…';
-      video = await uploadFbVideo(videoFile, user.uid, newOid, pct => { btn.textContent = `影片上傳中 ${pct}%…`; });
+      video = await uploadFbVideo(toSend, user.uid, newOid, pct => { btn.textContent = `影片上傳中 ${pct}%…`; });
     } catch(e) {
       errEl.textContent = '影片上傳失敗：' + (e.message || e) + '（可取消影片後先送出文字）';
       btn.disabled = false; btn.textContent = '送出記錄';
@@ -3649,7 +3698,7 @@ button:hover{opacity:.85}
     <div class="fb-modal-row">
       <label>🎥 動作影片（選填，給教練檢查動作）</label>
       <input type="file" id="fb-modal-video" accept="video/*" onchange="onFbVideoPick(this)">
-      <div class="muted small" id="fb-video-hint">建議 60 秒內、單支 150MB 以內；側面或正面、拍到全身</div>
+      <div class="muted small" id="fb-video-hint">建議 60 秒內；超過 30MB 會自動壓縮。影片保留 90 天</div>
       <div class="fb-prog-bar hidden" id="fb-video-prog"><div id="fb-video-prog-fill"></div></div>
     </div>
     <div class="fb-err" id="fb-modal-err"></div>
