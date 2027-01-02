@@ -30,7 +30,7 @@ const firebaseConfig = {
   messagingSenderId: "535118075615",
   appId: "1:535118075615:web:7ab73d25620b07f9907b6a"
 };
-import { getStorage, ref as sRef, uploadBytesResumable, getDownloadURL } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js';
+import { getStorage, ref as sRef, uploadBytesResumable, getDownloadURL, deleteObject } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js';
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db   = getFirestore(app);
@@ -639,7 +639,11 @@ async function renderFeedbackPage() {
   el.innerHTML = `<div class="loading">載入中…</div>`;
   try {
     const snap = await getDocs(query(collection(db,'feedback')));
-    _allFeedback = snap.docs.map(d=>({id:d.id,...d.data()}))
+    // 以 clientId 對照客戶主檔統一顯示名稱（舊資料可能存成 email 或舊名稱）
+    let _nameById = {};
+    try { (await getDocs(collection(db,'clients'))).docs.forEach(d => { const n = d.data().name; if (n) _nameById[d.id] = n; }); } catch(_) {}
+    window._clientNameById = _nameById;
+    _allFeedback = snap.docs.map(d=>{ const x = {id:d.id,...d.data()}; if (x.clientId && _nameById[x.clientId]) x.clientName = _nameById[x.clientId]; return x; })
       .sort((a,b)=>(b.createdAt?.toMillis?.()??0)-(a.createdAt?.toMillis?.()??0));
     if (!_allFeedback.length) {
       el.innerHTML = `<p class="muted" style="text-align:center;margin-top:2rem">尚無任何回饋</p>`;
@@ -672,6 +676,7 @@ async function renderFeedbackPage() {
             <option value="noreply">💬 尚未回覆</option>
           </select>
         </div>
+        <button class="btn-secondary btn-sm" onclick="openVideoManager()">🎥 影片管理</button>
         <button class="btn-secondary btn-sm" onclick="markAllFeedbackRead()">全部標為已讀</button>
       </div>
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
@@ -756,7 +761,42 @@ function renderFeedbackList(items, view) {
   return items.map(f=>renderFeedbackItem(f, false)).join('');
 }
 
-const VIDEO_KEEP_DAYS = 90;
+window.fbVideoToggle = (d) => {
+  const body = d.querySelector('.fb-video-body');
+  if (d.open && !body.firstChild) {
+    const v = document.createElement('video');
+    v.controls = true; v.playsInline = true; v.preload = 'metadata'; v.src = d.dataset.src;
+    v.onerror = () => { body.innerHTML = '<div class="muted small">影片已不存在（可能已被刪除）</div>'; };
+    body.appendChild(v);
+  } else if (!d.open) { body.querySelector('video')?.pause(); }
+};
+async function removeFbVideo(fb) {
+  if (fb.videoPath) { try { await deleteObject(sRef(storage, fb.videoPath)); } catch(e) { if (!String(e.code||e.message).includes('object-not-found')) throw e; } }
+  await updateDoc(doc(db,'feedback',fb.id), { videoUrl: deleteField(), videoPath: deleteField(), videoName: deleteField(), videoSize: deleteField(), videoDeletedAt: Timestamp.now() });
+  const f = _allFeedback.find(x=>x.id===fb.id); if (f) { delete f.videoUrl; delete f.videoPath; delete f.videoName; delete f.videoSize; }
+}
+window.deleteFbVideo = async (id, btn) => {
+  const f = _allFeedback.find(x=>x.id===id); if (!f) return;
+  if (!confirm(`刪除這支影片？\n${f.videoName||''}\n\n刪除後無法復原（文字回饋與你的回覆會保留）。`)) return;
+  if (btn) { btn.disabled = true; btn.textContent = '刪除中…'; }
+  try { await removeFbVideo(f); window.applyFeedbackFilter(); if (document.getElementById('vid-mgr')) openVideoManager(); }
+  catch(e) { alert('刪除失敗：' + e.message); if (btn) { btn.disabled = false; btn.textContent = '🗑 刪除影片'; } }
+};
+window.openVideoManager = () => {
+  const vids = _allFeedback.filter(f=>f.videoUrl).sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));
+  const total = vids.reduce((n,f)=>n+(f.videoSize||0),0);
+  let box = document.getElementById('vid-mgr');
+  if (!box) { box = document.createElement('div'); box.id = 'vid-mgr'; document.body.appendChild(box); }
+  box.innerHTML = `<div class="vm-panel">
+    <div class="vm-head"><b>🎥 影片管理</b><span class="muted small">共 ${vids.length} 支・${(total/1048576).toFixed(0)} MB・超過 ${VIDEO_KEEP_DAYS} 天自動刪除</span><button class="btn-sm btn-secondary" onclick="document.getElementById('vid-mgr').remove()">關閉</button></div>
+    <div class="vm-list">${vids.length ? vids.map(f=>{
+      const t = f.createdAt?.toMillis?.()||0, left = Math.max(0, VIDEO_KEEP_DAYS - Math.floor((Date.now()-t)/86400000));
+      return `<div class="vm-row"><div class="vm-info"><div><b>${esc(f.clientName||'客戶')}</b>${f.athleteName?' · '+esc(f.athleteName):''} <span class="muted small">${esc(f.locationLabel||'')}</span></div>
+        <div class="muted small">${t?new Date(t).toLocaleDateString('zh-TW'):''}・${f.videoSize?(f.videoSize/1048576).toFixed(1)+' MB':'—'}・${left} 天後自動刪除</div></div>
+        <a class="btn-sm btn-secondary" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">開啟</a>
+        <button class="btn-sm btn-danger-ghost" onclick="deleteFbVideo('${f.id}',this)">刪除</button></div>`; }).join('') : '<p class="muted" style="padding:16px">目前沒有影片</p>'}</div></div>`;
+};
+const VIDEO_KEEP_DAYS = 45;
 function fbVideoExpired(f) { const t = f.createdAt?.toMillis?.() || 0; return t && (Date.now() - t) > VIDEO_KEEP_DAYS*86400000; }
 function renderFeedbackItem(f, hideClient=false) {
   const date = f.createdAt?.toDate ? f.createdAt.toDate().toLocaleDateString('zh-TW',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
@@ -798,7 +838,11 @@ function renderFeedbackItem(f, hideClient=false) {
       ${metrics.length ? `<div class="fb-metrics">${metrics.join(' · ')}</div>` : ''}
       ${f.content ? `<div class="fb-content">${esc(f.content)}</div>` : ''}
       ${f.videoUrl && fbVideoExpired(f) ? `<div class="fb-video muted small">🎥 影片已超過 ${VIDEO_KEEP_DAYS} 天，已自動刪除（${esc(f.videoName||'')}）</div>` : ''}
-      ${f.videoUrl && !fbVideoExpired(f) ? `<div class="fb-video"><video controls playsinline preload="metadata" src="${esc(f.videoUrl)}" onerror="this.outerHTML='<div class=muted>影片已不存在（可能已被刪除）</div>'"></video><a class="muted small" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">🎥 ${esc(f.videoName||'影片')}（新分頁開啟／下載）</a></div>` : ''}
+      ${f.videoUrl && !fbVideoExpired(f) ? `<details class="fb-video" ontoggle="fbVideoToggle(this)" data-src="${esc(f.videoUrl)}">
+        <summary>🎥 ${esc(f.videoName||'動作影片')} <span class="muted small">${f.videoSize?(f.videoSize/1048576).toFixed(1)+' MB・':''}點開播放</span></summary>
+        <div class="fb-video-body"></div>
+        <div class="fb-video-tools"><a class="muted small" href="${esc(f.videoUrl)}" target="_blank" rel="noopener">新分頁開啟／下載</a> <button class="btn-sm btn-danger-ghost" onclick="deleteFbVideo('${f.id}',this)">🗑 刪除影片</button></div>
+      </details>` : ''}
       ${f.coachReply ? `<div class="fb-coach-reply"><span class="fb-reply-label">💬 教練回覆</span>${esc(f.coachReply)}</div>` : ''}
       <div class="fb-reply-row" id="fb-reply-row-${f.id}" style="display:none">
         <textarea class="fb-reply-input" id="fb-reply-input-${f.id}" placeholder="輸入回覆…" rows="2"></textarea>
@@ -2287,7 +2331,7 @@ window.openFeedbackModal = (programId, programTitle, weekIdx, dayIdx, blockIdx, 
   document.getElementById('fb-modal-rpe').value = '';
   document.getElementById('fb-modal-content').value = '';
   document.getElementById('fb-modal-err').textContent = '';
-  { const v = document.getElementById('fb-modal-video'); if (v) v.value = ''; const h = document.getElementById('fb-video-hint'); if (h) h.textContent = '建議 60 秒內；超過 30MB 會自動壓縮。影片保留 90 天'; document.getElementById('fb-video-prog')?.classList.add('hidden'); }
+  { const v = document.getElementById('fb-modal-video'); if (v) v.value = ''; const h = document.getElementById('fb-video-hint'); if (h) h.textContent = '建議 60 秒內；超過 30MB 會自動壓縮。影片保留 45 天'; document.getElementById('fb-video-prog')?.classList.add('hidden'); }
   // 球隊統一帳號：選擇選手姓名
   {
     const roster = window._myRoster || [];
@@ -2461,10 +2505,10 @@ window.submitFeedback = async () => {
   }
   if (athlete) { try { localStorage.setItem('athlete_' + currentUser.uid, athlete); } catch(_) {} }
   const user = currentUser;
-  let clientName = user.email;
+  let clientName = (()=>{ try { return localStorage.getItem('clientName_'+user.uid); } catch(_) { return null; } })() || user.email;
   try {
     const snap = await withTimeout(getDoc(doc(db,'clients',user.uid)), 6000);
-    if (snap.exists()) clientName = snap.data().name || user.email;
+    if (snap.exists()) { clientName = snap.data().name || clientName; try { localStorage.setItem('clientName_'+user.uid, clientName); } catch(_) {} }
   } catch(_) {}
   const newOid = doc(collection(db,'feedback')).id;
   let video = null;
@@ -3397,7 +3441,17 @@ button:hover{opacity:.85}
 .btn-read:hover{border-color:var(--accent);color:var(--accent)}
 
 /* ── Feedback modal (client) ─────────────────────────────────── */
-.fb-video{margin:8px 0}.fb-video video{width:100%;max-height:420px;border-radius:10px;background:#000;display:block;margin-bottom:4px}
+.fb-video{margin:8px 0;background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
+.fb-video summary{cursor:pointer;font-size:13px}
+.fb-video video{width:100%;max-height:360px;border-radius:8px;background:#000;display:block;margin:8px 0 4px}
+.fb-video-tools{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:4px}
+.btn-danger-ghost{background:transparent;border:1px solid #e55;color:#e55;border-radius:8px;padding:3px 10px;cursor:pointer;font-size:12px}
+.btn-danger-ghost:hover{background:#e55;color:#fff}
+#vid-mgr{position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:12px}
+.vm-panel{background:var(--bg2);border:1px solid var(--border);border-radius:14px;width:100%;max-width:640px;max-height:85vh;display:flex;flex-direction:column}
+.vm-head{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.vm-list{overflow:auto;padding:6px 10px}
+.vm-row{display:flex;gap:8px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--border)}.vm-info{flex:1;min-width:0}
 .fb-vid-badge{font-size:11px;padding:1px 7px;border-radius:10px;background:var(--accent);color:#fff}
 .fb-prog-bar{height:6px;background:var(--bg3);border-radius:4px;overflow:hidden;margin-top:6px}.fb-prog-bar>div{height:100%;width:0;background:var(--accent);transition:width .2s}
 #fb-modal-video{width:100%;font-size:13px}
@@ -3698,7 +3752,7 @@ button:hover{opacity:.85}
     <div class="fb-modal-row">
       <label>🎥 動作影片（選填，給教練檢查動作）</label>
       <input type="file" id="fb-modal-video" accept="video/*" onchange="onFbVideoPick(this)">
-      <div class="muted small" id="fb-video-hint">建議 60 秒內；超過 30MB 會自動壓縮。影片保留 90 天</div>
+      <div class="muted small" id="fb-video-hint">建議 60 秒內；超過 30MB 會自動壓縮。影片保留 45 天</div>
       <div class="fb-prog-bar hidden" id="fb-video-prog"><div id="fb-video-prog-fill"></div></div>
     </div>
     <div class="fb-err" id="fb-modal-err"></div>
